@@ -89,9 +89,16 @@ class _OwnerControlsState extends ConsumerState<OwnerControls>
     }
   }
 
-  Future<void> _payment(String action) async {
+  Future<String?> _askPaymentIdentifier(String action) {
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => _PaymentIdentifierDialog(action: action),
+    );
+  }
+
+  Future<void> _payment(String action, {String? paymentIdentifier}) async {
     if (_busy) return;
-    if (action == 'extend') {
+    if (action == 'extend' && paymentIdentifier == null) {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -117,19 +124,65 @@ class _OwnerControlsState extends ConsumerState<OwnerControls>
     try {
       final data = await ApiService.post(
         '/api/cotisations/${widget.cot.id}/$action',
-        body: {},
+        body: {
+          if (paymentIdentifier != null)
+            'payment_identifier': paymentIdentifier,
+        },
       );
       _invalidate();
       if (data['payment_required'] == false) {
         _paymentResult(data);
         return;
       }
-      if (!await launchUrl(
-        Uri.parse(data['authorization_url'] as String),
-        mode: LaunchMode.externalApplication,
-      )) {
-        throw Exception('Ouverture impossible. Réessayez.');
+      final authUrl = data['authorization_url'] as String?;
+      if (authUrl != null && authUrl.isNotEmpty) {
+        if (!await launchUrl(
+          Uri.parse(authUrl),
+          mode: LaunchMode.externalApplication,
+        )) {
+          throw Exception('Ouverture impossible. Réessayez.');
+        }
+        return;
       }
+      final reference = data['reference'] as String?;
+      if (reference != null && reference.isNotEmpty && mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Demande de paiement envoyée'),
+            content: Text(
+              'Validez la demande reçue dans votre application bancaire ou mobile money, puis vérifiez l’activation.\n\nRéférence : $reference',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Fermer'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _refresh();
+                },
+                child: const Text('Vérifier le paiement'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+      throw Exception('Paiement indisponible. Réessayez.');
+    } on ApiException catch (e) {
+      if (e.data?['payment_action_required'] == 'payment_identifier' &&
+          paymentIdentifier == null &&
+          mounted) {
+        setState(() => _busy = false);
+        final alias = await _askPaymentIdentifier(action);
+        if (alias != null && mounted) {
+          await _payment(action, paymentIdentifier: alias);
+        }
+        return;
+      }
+      _message(e.toString());
     } catch (e) {
       _message(e.toString());
     } finally {
@@ -414,4 +467,81 @@ class _SettingsEditorState extends ConsumerState<SettingsEditor> {
       ),
     ),
   );
+}
+
+class _PaymentIdentifierDialog extends StatefulWidget {
+  final String action;
+  const _PaymentIdentifierDialog({required this.action});
+
+  @override
+  State<_PaymentIdentifierDialog> createState() =>
+      _PaymentIdentifierDialogState();
+}
+
+class _PaymentIdentifierDialogState extends State<_PaymentIdentifierDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _controller = TextEditingController();
+  static final _uuidRegex = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(
+        widget.action == 'extend'
+            ? 'Prolonger la cotisation'
+            : 'Régler les frais de la cotisation',
+      ),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Saisissez votre identifiant de paiement (alias) pour recevoir la demande de validation dans votre application bancaire ou mobile money.',
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Identifiant de paiement (alias)',
+                hintText: 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx',
+              ),
+              validator: (value) {
+                final trimmed = value?.trim() ?? '';
+                if (!_uuidRegex.hasMatch(trimmed)) {
+                  return 'Saisissez un alias UUID valide';
+                }
+                return null;
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Annuler'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (_formKey.currentState?.validate() == true) {
+              Navigator.pop(context, _controller.text.trim());
+            }
+          },
+          child: const Text('Envoyer la demande'),
+        ),
+      ],
+    );
+  }
 }

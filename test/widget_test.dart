@@ -3,16 +3,19 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mastercota/app.dart';
+import 'package:mastercota/core/constants/countries.dart';
 import 'package:mastercota/core/services/api_service.dart';
 import 'package:mastercota/core/utils/fees.dart';
 import 'package:mastercota/features/cotisation/providers/cotisation_provider.dart';
 import 'package:mastercota/features/cotisation/models/cotisation_model.dart';
 import 'package:mastercota/features/auth/screens/phone_screen.dart';
 import 'package:mastercota/features/auth/screens/otp_screen.dart';
+import 'package:mastercota/features/profile/screens/profile_screen.dart';
 
 void main() {
   setUp(() {
@@ -162,6 +165,79 @@ void main() {
       expect(c.ownerId, '');
       expect(c.hasWave, true);
       expect(c.progressPercent, 0.5);
+    },
+  );
+  test('countries list includes CI default, UEMOA Wave and diaspora', () {
+    expect(PaystackCountries.defaultCountry.iso, 'CI');
+    expect(PaystackCountries.defaultCountry.dial, '+225');
+    expect(PaystackCountries.byIso('SN').dial, '+221');
+    expect(PaystackCountries.byIso('FR').dial, '+33');
+    expect(PaystackCountries.byIso('SN').e164('771234567'), '+221771234567');
+  });
+  testWidgets(
+    'ProfileScreen exposes account deletion confirmation and calls DELETE /api/profile',
+    (tester) async {
+      await ApiService.setToken('valid-token');
+      String? deletedMethod;
+      String? deletedPath;
+      Map<String, dynamic>? deletedBody;
+      ApiService.client = MockClient((request) async {
+        if (request.url.path == '/api/profile' && request.method == 'GET') {
+          return http.Response(
+            jsonEncode({
+              'user': {
+                'id': 'u1',
+                'phone': '+2250700000000',
+                'name': 'Aya',
+                'wave_payout_mode': 'phone',
+                'wave_phone': '+2250700000000',
+              },
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/api/notifications') {
+          return http.Response(jsonEncode({'notifications': []}), 200);
+        }
+        if (request.url.path == '/api/profile' && request.method == 'DELETE') {
+          deletedMethod = request.method;
+          deletedPath = request.url.path;
+          deletedBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(jsonEncode({'ok': true}), 200);
+        }
+        return http.Response('{}', 404);
+      });
+      final router = GoRouter(
+        initialLocation: '/profile',
+        routes: [
+          GoRoute(
+            path: '/profile',
+            builder: (context, state) => const ProfileScreen(),
+          ),
+          GoRoute(
+            path: '/auth/phone',
+            builder: (context, state) => const Scaffold(body: Text('AuthPhone')),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        ProviderScope(child: MaterialApp.router(routerConfig: router)),
+      );
+      await tester.pumpAndSettle();
+      final deleteBtn = find.text('Supprimer mon compte');
+      await tester.scrollUntilVisible(deleteBtn, 200);
+      await tester.ensureVisible(deleteBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(deleteBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('Supprimer votre compte ?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Supprimer'));
+      await tester.pumpAndSettle();
+      expect(deletedMethod, 'DELETE');
+      expect(deletedPath, '/api/profile');
+      expect(deletedBody?['confirm'], true);
+      expect(ApiService.isAuthenticated, false);
+      expect(find.text('AuthPhone'), findsOneWidget);
     },
   );
 }

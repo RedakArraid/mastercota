@@ -130,7 +130,8 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
       final destinationChanged =
           latest.wavePayoutMode != cot.wavePayoutMode ||
           latest.wavePhone != cot.wavePhone ||
-          latest.wavePayLink != cot.wavePayLink;
+          latest.wavePayLink != cot.wavePayLink ||
+          latest.pispiAlias != cot.pispiAlias;
       final minimumChanged =
           int.parse(_amount.text.trim()) < latest.settings.minAmount;
       if (!latest.isActive ||
@@ -156,6 +157,11 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
       final business =
           latest.wavePayoutMode == 'business' ||
           (latest.wavePayoutMode == null && latest.wavePayLink != null);
+      final pispi =
+          latest.wavePayoutMode == 'pispi' ||
+          (latest.wavePayoutMode == null &&
+              latest.wavePayLink == null &&
+              latest.pispiAlias != null);
       try {
         if (business) {
           final uri = Uri.parse(
@@ -164,6 +170,11 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
           if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
             _message('Utilisez le lien Wave ci-dessous');
           }
+        } else if (pispi) {
+          await Clipboard.setData(ClipboardData(text: latest.pispiAlias!));
+          _message(
+            'Alias PI-SPI copié. Envoyez le montant depuis votre application bancaire ou Mobile Money puis revenez ici.',
+          );
         } else {
           await Clipboard.setData(ClipboardData(text: latest.wavePhone!));
           try {
@@ -179,7 +190,11 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
           );
         }
       } catch (_) {
-        _message('Ouvrez Wave et utilisez les informations affichées');
+        _message(
+          pispi
+              ? 'Utilisez l’alias PI-SPI affiché pour effectuer le transfert'
+              : 'Ouvrez Wave et utilisez les informations affichées',
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -248,6 +263,11 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
                   if (cot == null) {
                     return const Center(child: Text('Cotisation introuvable'));
                   }
+                  final isPispi =
+                      cot.wavePayoutMode == 'pispi' ||
+                      (cot.wavePayoutMode == null &&
+                          cot.wavePayLink == null &&
+                          cot.pispiAlias != null);
                   return ListView(
                     padding: const EdgeInsets.all(20),
                     children: [
@@ -282,7 +302,7 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
                                 SizedBox(height: 12),
                                 Text('Paiement signalé'),
                                 Text(
-                                  'L’organisateur vérifiera la réception dans Wave avant de confirmer votre contribution.',
+                                  'L’organisateur vérifiera la réception avant de confirmer votre contribution.',
                                 ),
                               ],
                             ),
@@ -294,7 +314,7 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
                         )
                       else if (!cot.hasWave && !_opened)
                         const Text(
-                          'L’organisateur doit encore configurer Wave.',
+                          'L’organisateur doit encore configurer sa réception (Wave ou alias PI-SPI).',
                         )
                       else
                         Form(
@@ -377,7 +397,11 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
                                 const SizedBox(height: 16),
                                 FilledButton(
                                   onPressed: _busy ? null : () => _open(cot),
-                                  child: const Text('Payer dans Wave'),
+                                  child: Text(
+                                    isPispi
+                                        ? 'Payer via PI-SPI'
+                                        : 'Payer dans Wave',
+                                  ),
                                 ),
                               ],
                               if (_opened) ...[
@@ -386,6 +410,24 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
                                   'Montant du transfert : ${_amount.text} FCFA',
                                   style: Theme.of(context).textTheme.titleLarge,
                                 ),
+                                if (cot.pispiAlias != null)
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: Text(cot.pispiAlias!),
+                                    subtitle: const Text(
+                                      'Alias PI-SPI de l’organisateur',
+                                    ),
+                                    trailing: IconButton(
+                                      tooltip: 'Copier l’alias',
+                                      icon: const Icon(Icons.copy),
+                                      onPressed: () async {
+                                        await Clipboard.setData(
+                                          ClipboardData(text: cot.pispiAlias!),
+                                        );
+                                        _message('Alias PI-SPI copié');
+                                      },
+                                    ),
+                                  ),
                                 if (cot.wavePhone != null)
                                   ListTile(
                                     contentPadding: EdgeInsets.zero,
@@ -404,7 +446,7 @@ class _PublicContributionPageState extends ConsumerState<PublicContributionPage>
                                       },
                                     ),
                                   ),
-                                if (cot.isActive && !_submitted)
+                                if (cot.isActive && !_submitted && !isPispi)
                                   OutlinedButton(
                                     onPressed: _busy ? null : () => _open(cot),
                                     child: const Text('Ouvrir Wave'),

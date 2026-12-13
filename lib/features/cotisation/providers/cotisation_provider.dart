@@ -49,7 +49,13 @@ class CotisationNotifier extends StateNotifier<AsyncValue<void>> {
   void reset() => state = const AsyncValue.data(null);
 
   Future<
-    ({String? id, String? error, String? authorizationUrl, bool retryRequired})
+    ({
+      String? id,
+      String? error,
+      String? authorizationUrl,
+      String? paymentActionRequired,
+      bool retryRequired,
+    })
   >
   createCotisation({
     required String requestId,
@@ -81,6 +87,7 @@ class CotisationNotifier extends StateNotifier<AsyncValue<void>> {
         id: res['cotisation']['id'] as String,
         error: null,
         authorizationUrl: res['authorization_url'] as String?,
+        paymentActionRequired: res['payment_action_required'] as String?,
         retryRequired: false,
       );
     } catch (e, st) {
@@ -89,6 +96,7 @@ class CotisationNotifier extends StateNotifier<AsyncValue<void>> {
         id: null,
         error: e.toString().replaceAll('Exception: ', ''),
         authorizationUrl: null,
+        paymentActionRequired: null,
         retryRequired: e is! ApiException || e.statusCode >= 500,
       );
     }

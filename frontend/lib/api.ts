@@ -1,5 +1,12 @@
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) { super(message); this.name = "ApiError"; }
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly data?: Record<string, unknown>
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
 }
 
 /** Client HTTP navigateur — cookies de session inclus */
@@ -22,7 +29,9 @@ export async function api<T = unknown>(
   }
   if (!res.ok) {
     throw new ApiError(
-      (data as { error?: string }).error || `Erreur ${res.status}`, res.status
+      (data as { error?: string }).error || `Erreur ${res.status}`,
+      res.status,
+      data && typeof data === "object" ? (data as Record<string, unknown>) : undefined
     );
   }
   return data as T;

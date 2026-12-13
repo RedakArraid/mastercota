@@ -30,6 +30,7 @@ const { activatePlatformPayment, initializePlatformFeePaystack } = await import(
 const { resetPispiTokenCacheForTests } = await import('../src/lib/pispi.js');
 const { validateEnvironment } = await import('../src/lib/security.js');
 const { normalizeWavePhone } = await import('../src/lib/wave.js');
+const { generateSlug } = await import('../src/lib/format.js');
 const charges = new Map<string, any>();
 const originalFetch = globalThis.fetch;
 let initializeCalls = 0;
@@ -619,4 +620,103 @@ test('cotisation edits and status transitions preserve the owner Wave fields ret
       assert.deepEqual(updated.body.cotisation,after);
     }
   }
+});
+
+test('DELETE /api/profile requires confirmation, cascades cotisations, revokes JWT and preserves phone_entitlements', async () => {
+  const phone = '+2250799887766';
+  const owner = await user(phone);
+  await create(owner, true);
+  assert.equal((await request('/api/profile', 'DELETE', {}, owner.token)).status, 400);
+  const del = await request('/api/profile', 'DELETE', { confirm: true }, owner.token);
+  assert.equal(del.status, 200);
+  assert.equal(del.body.ok, true);
+  assert.equal((await request('/api/auth/me', 'GET', undefined, owner.token)).status, 401);
+  assert.equal(Number((await query('SELECT count(*) FROM cotisations WHERE owner_id=$1', [owner.id])).rows[0].count), 0);
+  const recreated = await user(phone);
+  const billing = await request('/api/cotisations/billing-info', 'GET', undefined, recreated.token);
+  assert.equal(billing.status, 200);
+  assert.equal(billing.body.freeEligible, false);
+});
+
+test('non-UUID cotisation IDs return 403 instead of 500 on extend and pay-fee', async () => {
+  const owner = await user();
+  assert.equal((await request('/api/cotisations/not-a-uuid/extend', 'POST', {}, owner.token)).status, 403);
+  assert.equal((await request('/api/cotisations/not-a-uuid/pay-fee', 'POST', {}, owner.token)).status, 403);
+});
+
+test('validateEnvironment rejects test PAYSTACK_SECRET_KEY in production and allows empty when unconfigured', () => {
+  const prev = { ...process.env };
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.OTP_DEV_CODE;
+    delete process.env.OTP_DEV_LOG;
+    process.env.APP_URL = 'https://mastercota.com';
+    process.env.PISPI_ENABLED = 'false';
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test_invalid';
+    assert.throws(validateEnvironment, /PAYSTACK_SECRET_KEY/);
+    delete process.env.PAYSTACK_SECRET_KEY;
+    assert.doesNotThrow(validateEnvironment);
+    process.env.PAYSTACK_SECRET_KEY = 'sk_live_valid_key';
+    assert.doesNotThrow(validateEnvironment);
+  } finally {
+    process.env = prev;
+  }
+});
+
+test('generateSlug handles non-latin/emoji titles and avoids collisions', () => {
+  const s1 = generateSlug('🎉🔥');
+  const s2 = generateSlug('🎉🔥');
+  assert.match(s1, /^cotisation-[0-9a-f]{6}$/);
+  assert.match(s2, /^cotisation-[0-9a-f]{6}$/);
+  assert.notEqual(s1, s2);
+});
+
+test('PI-SPI direct alias payout configures profile, exposes public alias and records pispi_direct contributions', async () => {
+  const owner = await user('+2250788776655');
+  const alias = '550e8400-e29b-41d4-a716-446655440000';
+  const bad = await request('/api/profile', 'PATCH', { wave_payout_mode: 'pispi' }, owner.token);
+  assert.equal(bad.status, 400);
+
+  const configured = await request('/api/profile', 'PATCH', {
+    wave_payout_mode: 'pispi',
+    pispi_alias: alias,
+  }, owner.token);
+  assert.equal(configured.status, 200);
+  assert.equal(configured.body.user.wave_payout_mode, 'pispi');
+  assert.equal(configured.body.user.pispi_alias, alias);
+  assert.equal(configured.body.user.wave_phone, null);
+  assert.equal(configured.body.user.wave_pay_link, null);
+
+  const created = await request('/api/cotisations', 'POST', {
+    title: 'Collecte PI-SPI',
+    target_amount: 40000,
+    duration_days: 35,
+    use_free: true,
+    request_id: randomUUID(),
+  }, owner.token);
+  assert.equal(created.status, 201);
+
+  const pub = await request(`/api/cotisations/by-slug/${created.body.cotisation.slug}`);
+  assert.equal(pub.status, 200);
+  assert.equal(pub.body.cotisation.owner_wave_payout_mode, 'pispi');
+  assert.equal(pub.body.cotisation.owner_pispi_alias, alias);
+  assert.equal(pub.body.cotisation.owner_wave_phone, null);
+  assert.equal(pub.body.cotisation.owner_wave_pay_link, null);
+
+  const contrib = await request(`/api/cotisations/${created.body.cotisation.id}/contributions`, 'POST', {
+    contributor_name: 'Kofi',
+    contributor_phone: '+2250102030405',
+    amount: 10000,
+    request_id: randomUUID(),
+  });
+  assert.equal(contrib.status, 201);
+  assert.equal(contrib.body.contribution.status, 'awaiting_confirmation');
+
+  const confirmed = await request(`/api/contributions/${contrib.body.contribution.id}/confirm`, 'POST', {}, owner.token);
+  assert.equal(confirmed.status, 200);
+  assert.equal(confirmed.body.contribution.status, 'paid');
+  assert.equal(confirmed.body.contribution.payment_method, 'pispi_direct');
+
+  const after = await request(`/api/cotisations/${created.body.cotisation.id}`, 'GET', undefined, owner.token);
+  assert.equal(Number(after.body.cotisation.current_amount), 10000);
 });

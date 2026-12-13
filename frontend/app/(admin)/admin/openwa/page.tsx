@@ -137,7 +137,7 @@ export default function AdminOpenWaPage() {
         </h2>
         <p className="text-sm text-muted-foreground">
           Configurez la session utilisée pour envoyer les codes de connexion
-          WhatsApp, comme sur Geneamap.
+          WhatsApp.
         </p>
       </div>
 

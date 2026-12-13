@@ -85,17 +85,6 @@ export async function getSiteChrome(): Promise<SiteChrome> {
     pages = [
       {
         id: "1",
-        slug: "comment-ca-marche",
-        title: "Comment ça marche",
-        excerpt: "",
-        body_md: "",
-        published: true,
-        nav_label: "Comment ça marche",
-        nav_placement: "header",
-        sort_order: 10,
-      },
-      {
-        id: "2",
         slug: "cgu",
         title: "CGU",
         excerpt: "",
@@ -106,7 +95,7 @@ export async function getSiteChrome(): Promise<SiteChrome> {
         sort_order: 20,
       },
       {
-        id: "3",
+        id: "2",
         slug: "confidentialite",
         title: "Confidentialité",
         excerpt: "",
@@ -115,6 +104,17 @@ export async function getSiteChrome(): Promise<SiteChrome> {
         nav_label: "Confidentialité",
         nav_placement: "footer",
         sort_order: 30,
+      },
+      {
+        id: "3",
+        slug: "mentions-legales",
+        title: "Mentions légales",
+        excerpt: "",
+        body_md: "",
+        published: true,
+        nav_label: "Mentions légales",
+        nav_placement: "footer",
+        sort_order: 40,
       },
     ];
   }
@@ -175,7 +175,9 @@ export function mdToHtml(md: string): string {
   const escaped = md
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
   const inline = (t: string) =>
     t
@@ -185,7 +187,7 @@ export function mdToHtml(md: string): string {
         '<code>$1</code>'
       )
       .replace(
-        /\[([^\]]+)\]\((https?:[^)]+)\)/g,
+        /\[([^\]]+)\]\((https?:\/\/[^\s")<>]+)\)/g,
         '<a href="$2" rel="noreferrer" target="_blank">$1</a>'
       );
 

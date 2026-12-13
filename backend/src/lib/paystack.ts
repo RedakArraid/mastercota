@@ -10,6 +10,17 @@ export async function paystackFetch(path: string, init?: RequestInit) {
       ...(init?.headers ?? {}),
     },
   });
-  const data = await res.json();
-  return { ok: res.ok && data.status === true, status: res.status, data };
+  const text = await res.text();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let data: any;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    return {
+      ok: false,
+      status: res.status,
+      data: { status: false, message: "Réponse prestataire invalide" },
+    };
+  }
+  return { ok: res.ok && data?.status === true, status: res.status, data };
 }

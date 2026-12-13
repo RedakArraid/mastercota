@@ -46,13 +46,16 @@ export default function ContributeForm({
   const anonymousAllowed = settings.anonymous_allowed ?? false;
   const wavePayLink = cotisation.owner_wave_pay_link;
   const wavePhone = cotisation.owner_wave_phone;
+  const pispiAlias = cotisation.owner_pispi_alias;
   const payoutMode = resolveWavePayoutMode({
     mode: cotisation.owner_wave_payout_mode,
     wavePayLink,
     wavePhone,
+    pispiAlias,
   });
   const canPay =
     (payoutMode === "business" && Boolean(wavePayLink)) ||
+    (payoutMode === "pispi" && Boolean(pispiAlias)) ||
     (payoutMode === "phone" && Boolean(wavePhone));
 
   const submission = usePendingSubmission<WavePayload>(`mastercota:wave-report:${cotisation.id}`);
@@ -70,6 +73,7 @@ export default function ContributeForm({
 
   const preview = Number(amount.replace(/\s/g, "").replace(",", ".")) || 0;
   const isBusiness = payoutMode === "business";
+  const isPispi = payoutMode === "pispi";
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem(draftKey);
@@ -99,15 +103,33 @@ export default function ContributeForm({
         return;
       }
       const current = latest.cotisation;
-      const currentMode = resolveWavePayoutMode({ mode: current.owner_wave_payout_mode, wavePayLink: current.owner_wave_pay_link, wavePhone: current.owner_wave_phone });
-      if (currentMode !== payoutMode || (current.owner_wave_pay_link ?? null) !== (wavePayLink ?? null) || (current.owner_wave_phone ?? null) !== (wavePhone ?? null)) {
-        throw new Error("Les coordonnées Wave ont changé. Actualisez cette page avant de payer.");
+      const currentMode = resolveWavePayoutMode({
+        mode: current.owner_wave_payout_mode,
+        wavePayLink: current.owner_wave_pay_link,
+        wavePhone: current.owner_wave_phone,
+        pispiAlias: current.owner_pispi_alias,
+      });
+      if (
+        currentMode !== payoutMode ||
+        (current.owner_wave_pay_link ?? null) !== (wavePayLink ?? null) ||
+        (current.owner_wave_phone ?? null) !== (wavePhone ?? null) ||
+        (current.owner_pispi_alias ?? null) !== (pispiAlias ?? null)
+      ) {
+        throw new Error(
+          isPispi
+            ? "Les coordonnées de paiement ont changé. Actualisez cette page avant de payer."
+            : "Les coordonnées Wave ont changé. Actualisez cette page avant de payer."
+        );
       }
       if (value < Number(current.settings?.min_amount ?? 0)) {
         throw new Error(`Le minimum a changé : ${formatAmount(Number(current.settings?.min_amount))}. Corrigez le montant avant de payer.`);
       }
-      await launchWavePayment({ amount: value, mode: payoutMode!, wavePayLink, wavePhone, popup: popup ?? undefined });
-      if (!isBusiness) toast.message("Numéro copié. Ouvrez Wave et envoyez le montant");
+      await launchWavePayment({ amount: value, mode: payoutMode!, wavePayLink, wavePhone, pispiAlias, popup: popup ?? undefined });
+      if (isPispi) {
+        toast.message("Alias PI-SPI copié. Envoyez le montant depuis votre application bancaire ou Mobile Money.");
+      } else if (!isBusiness) {
+        toast.message("Numéro copié. Ouvrez Wave et envoyez le montant");
+      }
     } catch (error) {
       popup?.close();
       throw error;
@@ -131,6 +153,16 @@ export default function ContributeForm({
     try {
       await navigator.clipboard.writeText(digitsOnly(wavePhone));
       toast.success("Numéro Wave copié");
+    } catch {
+      toast.error("Copie impossible");
+    }
+  }
+
+  async function copyPispiAlias() {
+    if (!pispiAlias) return;
+    try {
+      await navigator.clipboard.writeText(pispiAlias);
+      toast.success("Alias PI-SPI copié");
     } catch {
       toast.error("Copie impossible");
     }
@@ -196,7 +228,8 @@ export default function ContributeForm({
     if (loading || !submission.ready) return;
     const attempt = submission.begin({
       contributor_name: contributorName, contributor_phone: fullPhone, amount: parsed,
-      note: note.trim() || null, payment_method: isBusiness ? "wave_business" : "wave_p2p",
+      note: note.trim() || null,
+      payment_method: isBusiness ? "wave_business" : isPispi ? "pispi_direct" : "wave_p2p",
     });
     saveDraft();
     setLoading(true);
@@ -226,7 +259,7 @@ export default function ContributeForm({
       <div className="rounded-2xl border border-amber-500/25 bg-amber-50/80 p-4 text-sm">
         <p className="font-medium text-ink">Paiement bientôt disponible</p>
         <p className="mt-1 text-muted-foreground">
-          L’organisateur doit encore configurer Wave (lien Business ou numéro).
+          L’organisateur doit encore configurer sa réception (Wave ou alias PI-SPI).
         </p>
         <Button type="button" variant="ghost" className="mt-3" onClick={() => setReporting(true)}>J’ai déjà effectué le transfert</Button>
       </div>
@@ -261,7 +294,11 @@ export default function ContributeForm({
       <div className="space-y-5 rounded-[1.35rem] border border-border/80 bg-white/70 p-5 sm:p-6">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-primary">
-            {isBusiness ? "Paiement Wave Business" : "Paiement Wave manuel"}
+            {isBusiness
+              ? "Paiement Wave Business"
+              : isPispi
+                ? "Paiement PI-SPI (direct)"
+                : "Paiement Wave manuel"}
           </p>
           <h2 className="mt-1 text-xl font-bold text-ink">
             {formatAmount(preview)}
@@ -277,6 +314,32 @@ export default function ContributeForm({
             </p>
             <p className="mt-1 text-muted-foreground">
               Validez dans l’app, puis revenez ici pour prévenir l’organisateur.
+            </p>
+          </div>
+        ) : isPispi ? (
+          <div className="space-y-3 rounded-2xl border border-border/80 bg-secondary/50 px-4 py-4 text-sm">
+            <p className="font-medium text-ink">Envoyez par alias PI-SPI</p>
+            <div className="flex items-center justify-between gap-2">
+              <span className="min-w-0 break-all font-mono text-sm font-bold text-ink">
+                {pispiAlias}
+              </span>
+              <Button type="button" size="sm" variant="secondary" onClick={copyPispiAlias}>
+                <Copy className="size-3.5" />
+                Copier
+              </Button>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>
+                Montant :{" "}
+                <strong>{formatAmount(preview)}</strong>
+              </span>
+              <Button type="button" size="sm" variant="secondary" onClick={copyAmount}>
+                <Copy className="size-3.5" />
+                Copier
+              </Button>
+            </div>
+            <p className="text-muted-foreground">
+              Ouvrez votre application bancaire ou Mobile Money (Orange Money, MTN, Moov, Wave, banque…) → transfert PI-SPI → collez l’alias et le montant, puis revenez cliquer « J’ai payé ».
             </p>
           </div>
         ) : (
@@ -307,7 +370,7 @@ export default function ContributeForm({
           </div>
         )}
 
-        {!onlyReport ? <Button
+        {!onlyReport && !isPispi ? <Button
           type="button"
           size="lg"
           className="w-full"
@@ -363,14 +426,22 @@ export default function ContributeForm({
     <form onSubmit={onSubmit} className="space-y-4">
       <div className="rounded-2xl border border-border/80 bg-secondary/45 px-4 py-4 text-sm">
         <p className="font-medium text-ink">
-          {onlyReport ? "Signaler un transfert déjà effectué" : isBusiness
-            ? "Paiement Wave Business en 1 clic"
-            : "Paiement Wave, envoi manuel au numéro"}
+          {onlyReport
+            ? "Signaler un transfert déjà effectué"
+            : isBusiness
+              ? "Paiement Wave Business en 1 clic"
+              : isPispi
+                ? "Paiement direct par alias PI-SPI"
+                : "Paiement Wave, envoi manuel au numéro"}
         </p>
         <p className="mt-2 leading-relaxed text-muted-foreground">
-          {onlyReport ? "Indiquez le montant réellement envoyé et le numéro utilisé pour permettre à l’organisateur de retrouver votre transfert." : isBusiness
-            ? "Après « Payer avec Wave », une page pay.wave.com s’ouvre avec le montant déjà saisi. Validez dans l’app Wave, puis revenez ici pour prévenir l’organisateur. Mastercota prend 0 % sur ce montant."
-            : "Vous allez voir le numéro Wave de l’organisateur. Ouvrez Wave, envoyez exactement le montant indiqué, puis revenez cliquer « J’ai payé ». Mastercota prend 0 % sur ce montant."}
+          {onlyReport
+            ? "Indiquez le montant réellement envoyé et le numéro utilisé pour permettre à l’organisateur de retrouver votre transfert."
+            : isBusiness
+              ? "Après « Payer avec Wave », une page pay.wave.com s’ouvre avec le montant déjà saisi. Validez dans l’app Wave, puis revenez ici pour prévenir l’organisateur. Mastercota prend 0 % sur ce montant."
+              : isPispi
+                ? "Vous allez recevoir l’alias PI-SPI de l’organisateur. Envoyez exactement le montant depuis votre banque ou Mobile Money UEMOA (Orange, MTN, Moov, Wave…), puis cliquez « J’ai payé ». Mastercota prend 0 % sur ce montant."
+                : "Vous allez voir le numéro Wave de l’organisateur. Ouvrez Wave, envoyez exactement le montant indiqué, puis revenez cliquer « J’ai payé ». Mastercota prend 0 % sur ce montant."}
         </p>
       </div>
       <div className="space-y-2">
@@ -417,9 +488,13 @@ export default function ContributeForm({
       <Button type="submit" className="w-full" size="lg" disabled={loading}>
         {loading
           ? "Chargement…"
-          : onlyReport ? "Signaler mon transfert" : isBusiness
-            ? "Payer avec Wave"
-            : "Continuer vers Wave"}
+          : onlyReport
+            ? "Signaler mon transfert"
+            : isBusiness
+              ? "Payer avec Wave"
+              : isPispi
+                ? "Payer via PI-SPI"
+                : "Continuer vers Wave"}
       </Button>
       {!onlyReport ? <Button type="button" variant="ghost" className="w-full" onClick={() => setReporting(true)}>J’ai déjà effectué le transfert</Button> : null}
     </form>

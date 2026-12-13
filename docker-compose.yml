@@ -1,8 +1,19 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   db:
     image: postgres:16-alpine
     container_name: mastercota-db
     restart: unless-stopped
+    mem_limit: 1g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-mastercota}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requis}
@@ -22,6 +33,11 @@ services:
     image: mastercota-backend:latest
     command: ["node", "scripts/migrate.mjs"]
     restart: "no"
+    mem_limit: 256m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
@@ -37,6 +53,11 @@ services:
     image: mastercota-backend:latest
     container_name: mastercota-backend
     restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
@@ -47,7 +68,30 @@ services:
       PORT: 4000
       DATABASE_URL: postgres://${POSTGRES_USER:-mastercota}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requis}@db:5432/${POSTGRES_DB:-mastercota}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET requis}
-      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY}
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
+      PLATFORM_PAYMENT_PRIMARY: ${PLATFORM_PAYMENT_PRIMARY:-paystack}
+      PISPI_ENABLED: ${PISPI_ENABLED:-false}
+      PISPI_ENVIRONMENT: ${PISPI_ENVIRONMENT:-sandbox}
+      PISPI_PARTICIPANT: ${PISPI_PARTICIPANT:-}
+      PISPI_API_BASE_URL: ${PISPI_API_BASE_URL:-}
+      PISPI_TOKEN_URL: ${PISPI_TOKEN_URL:-}
+      PISPI_CLIENT_ID: ${PISPI_CLIENT_ID:-}
+      PISPI_CLIENT_SECRET: ${PISPI_CLIENT_SECRET:-}
+      PISPI_API_KEY: ${PISPI_API_KEY:-}
+      PISPI_PAYEE_ALIAS: ${PISPI_PAYEE_ALIAS:-}
+      PISPI_SCOPE_PREFIX: ${PISPI_SCOPE_PREFIX:-piz/}
+      PISPI_WEBHOOK_SECRET: ${PISPI_WEBHOOK_SECRET:-}
+      PISPI_MTLS_P12_PATH: ${PISPI_MTLS_P12_PATH:-}
+      PISPI_MTLS_P12_BASE64: ${PISPI_MTLS_P12_BASE64:-}
+      PISPI_MTLS_CERT_PATH: ${PISPI_MTLS_CERT_PATH:-}
+      PISPI_MTLS_CERT_BASE64: ${PISPI_MTLS_CERT_BASE64:-}
+      PISPI_MTLS_KEY_PATH: ${PISPI_MTLS_KEY_PATH:-}
+      PISPI_MTLS_KEY_BASE64: ${PISPI_MTLS_KEY_BASE64:-}
+      PISPI_MTLS_CA_PATH: ${PISPI_MTLS_CA_PATH:-}
+      PISPI_MTLS_CA_BASE64: ${PISPI_MTLS_CA_BASE64:-}
+      PISPI_MTLS_PASSPHRASE: ${PISPI_MTLS_PASSPHRASE:-}
+      PISPI_MTLS_TOKEN: ${PISPI_MTLS_TOKEN:-true}
+      PISPI_API_KEY_HEADER: ${PISPI_API_KEY_HEADER:-X-API-Key}
       APP_URL: ${NEXT_PUBLIC_APP_URL:-https://mastercota.com}
       OPENWA_BASE_URL: ${OPENWA_BASE_URL:-http://openwa-api:2785}
       OPENWA_API_KEY: ${OPENWA_API_KEY}
@@ -84,6 +128,11 @@ services:
     image: mastercota-web:latest
     container_name: mastercota-web
     restart: unless-stopped
+    mem_limit: 512m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     depends_on:
       backend:
         condition: service_healthy

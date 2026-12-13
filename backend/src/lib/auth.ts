@@ -1,5 +1,5 @@
 import { SignJWT, jwtVerify } from "jose";
-import { createHash, randomInt } from "crypto";
+import { createHmac, randomInt, timingSafeEqual } from "crypto";
 import { query } from "./db.js";
 
 export type SessionUser = { id: string; phone: string; session_version?: number };
@@ -12,7 +12,14 @@ function secretKey() {
 }
 
 export function hashOtp(code: string) {
-  return createHash("sha256").update(code).digest("hex");
+  return createHmac("sha256", secretKey()).update(code).digest("hex");
+}
+
+export function verifyOtpHash(expectedHex: string, code: string): boolean {
+  const actual = Buffer.from(hashOtp(code), "utf8");
+  const expected = Buffer.from(expectedHex, "utf8");
+  if (actual.length !== expected.length) return false;
+  return timingSafeEqual(actual, expected);
 }
 
 export function generateOtp() {

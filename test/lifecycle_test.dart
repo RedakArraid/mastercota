@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,6 +55,8 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async => null);
   });
 
   testWidgets(
@@ -659,6 +662,162 @@ void main() {
         findsNWidgets(2),
       );
       expect(find.textContaining('service appliqué'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'payment_identifier flow prompts for alias and handles request-to-pay without authorization_url',
+    (tester) async {
+      final pending = cot(
+        status: 'pending_fee',
+        lifecycle: {
+          'can_reopen': false,
+          'can_extend': false,
+          'can_record_contribution': false,
+        },
+      );
+      final sentBodies = <Map<String, dynamic>>[];
+      ApiService.client = MockClient((request) async {
+        if (request.url.path == '/api/cotisations/cot/pay-fee' &&
+            request.method == 'POST') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          sentBodies.add(body);
+          if (!body.containsKey('payment_identifier')) {
+            return http.Response(
+              jsonEncode({
+                'error': 'Identifiant de paiement requis',
+                'payment_action_required': 'payment_identifier',
+              }),
+              400,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'payment_required': true,
+              'reference': 'tx-pispi-123',
+              'payment_status': 'pending',
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response(
+          '{}',
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            contributionsProvider('cot').overrideWith((_) async => []),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: OwnerControls(cot: pending)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Payer les frais'));
+      await tester.pumpAndSettle();
+      expect(find.text('Régler les frais de la cotisation'), findsOneWidget);
+      await tester.enterText(
+        find.byType(TextFormField),
+        '22222222-2222-4222-8222-222222222222',
+      );
+      await tester.tap(find.text('Envoyer la demande'));
+      await tester.pumpAndSettle();
+      expect(sentBodies.length, 2);
+      expect(
+        sentBodies[1]['payment_identifier'],
+        '22222222-2222-4222-8222-222222222222',
+      );
+      expect(find.text('Demande de paiement envoyée'), findsOneWidget);
+      expect(find.textContaining('tx-pispi-123'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'public contribution page supports direct PI-SPI alias reception and signals transfer',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final now = DateTime.now().toUtc();
+      final deadline = DateTime.utc(
+        now.year,
+        now.month,
+        now.day,
+      ).add(const Duration(days: 5)).toIso8601String().substring(0, 10);
+      const alias = '550e8400-e29b-41d4-a716-446655440000';
+      Map<String, dynamic>? posted;
+      ApiService.client = MockClient((request) async {
+        if (request.url.path == '/api/cotisations/by-slug/pispi-slug') {
+          return http.Response(
+            jsonEncode({
+              'cotisation': {
+                'id': 'cot-pispi',
+                'slug': 'pispi-slug',
+                'title': 'Cagnotte UEMOA',
+                'target_amount': 50000,
+                'current_amount': 0,
+                'deadline': deadline,
+                'created_at': '2026-01-01',
+                'status': 'active',
+                'owner_wave_payout_mode': 'pispi',
+                'owner_pispi_alias': alias,
+                'owner_wave_phone': null,
+                'owner_wave_pay_link': null,
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (request.url.path == '/api/cotisations/cot-pispi/contributions' &&
+            request.method == 'GET') {
+          return http.Response(
+            jsonEncode({'contributions': []}),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (request.url.path == '/api/cotisations/cot-pispi/contributions' &&
+            request.method == 'POST') {
+          posted = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({'contribution': {'id': 'c1', 'status': 'awaiting_confirmation', 'amount': 5000}}),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 404);
+      });
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(home: PublicContributionPage(slug: 'pispi-slug')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Payer via PI-SPI'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextFormField, 'Votre nom'), 'Kofi');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Votre téléphone'), '0700000000');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Montant en FCFA'), '5000');
+      final startBtn = find.text('Payer via PI-SPI');
+      await tester.ensureVisible(startBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(startBtn);
+      await tester.pumpAndSettle();
+      expect(find.text(alias), findsOneWidget);
+      expect(find.text('Ouvrir Wave'), findsNothing);
+      final payBtn = find.text('J’ai payé');
+      await tester.ensureVisible(payBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(payBtn);
+      await tester.pumpAndSettle();
+      expect(posted?['amount'], 5000);
+      expect(find.text('Paiement signalé'), findsOneWidget);
     },
   );
 }

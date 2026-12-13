@@ -77,7 +77,7 @@ export async function getEffectiveOpenWaConfig(): Promise<EffectiveOpenWaConfig>
   const env = fromEnv();
   if (isConfigured(env.baseUrl, env.apiKey, env.sessionId)) {
     return {
-      enabled: env.enabled || process.env.OPENWA_ENABLED !== "false",
+      enabled: env.enabled,
       baseUrl: normalizeBaseUrl(env.baseUrl),
       apiKey: env.apiKey,
       sessionId: env.sessionId!,
@@ -126,9 +126,7 @@ export async function getPublicOpenWaSettings(): Promise<PublicOpenWaSettings> {
 
   const configured = isConfigured(env.baseUrl, env.apiKey, env.sessionId);
   return {
-    enabled: configured
-      ? env.enabled || process.env.OPENWA_ENABLED !== "false"
-      : false,
+    enabled: configured ? env.enabled : false,
     baseUrl: env.baseUrl || "",
     sessionId: env.sessionId || "",
     hasApiKey: Boolean(env.apiKey),

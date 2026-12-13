@@ -19,6 +19,7 @@ import {
   nationalFromE164,
 } from "@/lib/countries";
 import {
+  normalizePispiAlias,
   normalizeWavePayLink,
   normalizeWavePhone,
   resolveWavePayoutMode,
@@ -31,6 +32,7 @@ export default function PayoutSettingsPage() {
   const router = useRouter();
   const [mode, setMode] = useState<WavePayoutMode>("business");
   const [payLink, setPayLink] = useState("");
+  const [pispiAlias, setPispiAlias] = useState("");
   const [countryIso, setCountryIso] = useState(DEFAULT_COUNTRY_ISO);
   const [national, setNational] = useState("");
   const [saving, setSaving] = useState(false);
@@ -45,9 +47,11 @@ export default function PayoutSettingsPage() {
           mode: u.wave_payout_mode,
           wavePayLink: u.wave_pay_link,
           wavePhone: u.wave_phone,
+          pispiAlias: u.pispi_alias,
         });
         if (resolved) setMode(resolved);
         if (u.wave_pay_link) setPayLink(u.wave_pay_link);
+        if (u.pispi_alias) setPispiAlias(u.pispi_alias);
         if (u.wave_phone) {
           const iso = isoFromE164(u.wave_phone) || DEFAULT_COUNTRY_ISO;
           setCountryIso(iso);
@@ -72,6 +76,16 @@ export default function PayoutSettingsPage() {
       }
       payload.wave_pay_link = payLink.trim();
       payload.wave_phone = null;
+      payload.pispi_alias = null;
+    } else if (mode === "pispi") {
+      const normalized = normalizePispiAlias(pispiAlias);
+      if (!normalized) {
+        toast.error("Alias PI-SPI invalide (4 à 120 caractères, sans espace)");
+        return;
+      }
+      payload.pispi_alias = normalized;
+      payload.wave_pay_link = null;
+      payload.wave_phone = null;
     } else {
       if (!isValidNational(country, national)) {
         toast.error(
@@ -86,6 +100,7 @@ export default function PayoutSettingsPage() {
       }
       payload.wave_phone = phone;
       payload.wave_pay_link = null;
+      payload.pispi_alias = null;
     }
 
     setSaving(true);
@@ -97,7 +112,9 @@ export default function PayoutSettingsPage() {
       toast.success(
         mode === "business"
           ? "Mode Wave Business enregistré"
-          : "Mode numéro Wave enregistré"
+          : mode === "pispi"
+            ? "Mode alias PI-SPI enregistré"
+            : "Mode numéro Wave enregistré"
       );
       router.push("/profile");
       router.refresh();
@@ -114,12 +131,11 @@ export default function PayoutSettingsPage() {
         <Button asChild variant="ghost" className="-ml-3 mb-2">
           <Link href="/profile">← Profil</Link>
         </Button>
-        <h1 className="text-2xl font-extrabold text-ink sm:text-3xl">Recevoir via Wave</h1>
+        <h1 className="text-2xl font-extrabold text-ink sm:text-3xl">Recevoir les contributions</h1>
         <p className="mt-3 text-base leading-relaxed text-muted-foreground">
           Choisissez <strong className="font-semibold text-foreground">un seul mode</strong>.
-          Les contributions sont versées directement chez vous. Mastercota ne
-          conserve pas les fonds et prélève 0&nbsp;% sur les contributions.
-          Aujourd’hui, la réception est assurée via Wave.
+          Les contributions sont versées directement chez vous (via Wave ou alias PI-SPI).
+          Mastercota ne conserve pas les fonds et prélève 0&nbsp;% sur les contributions.
         </p>
       </div>
 
@@ -161,6 +177,27 @@ export default function PayoutSettingsPage() {
             dans Wave.
           </p>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setMode("pispi")}
+          className={cn(
+            "rounded-2xl border px-4 py-4 text-left transition",
+            mode === "pispi"
+              ? "border-primary bg-primary/5"
+              : "border-border bg-card hover:bg-secondary/40"
+          )}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-semibold text-ink">Avec alias PI-SPI</p>
+            <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-semibold text-ink">
+              Banques &amp; Mobile Money UEMOA
+            </span>
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Recevez directement depuis Orange Money, MTN, Moov, Wave ou une banque UEMOA via votre alias PI-SPI.
+          </p>
+        </button>
       </div>
 
       {mode === "business" ? <WaveBusinessGuide /> : null}
@@ -179,6 +216,20 @@ export default function PayoutSettingsPage() {
               placeholder="https://pay.wave.com/m/M_…/c/ci/"
               required
             />
+          </div>
+        ) : mode === "pispi" ? (
+          <div className="space-y-2">
+            <Label htmlFor="pispiAlias">Votre alias PI-SPI</Label>
+            <Input
+              id="pispiAlias"
+              value={pispiAlias}
+              onChange={(e) => setPispiAlias(e.target.value)}
+              placeholder="Ex. alias UUID, numéro ou identifiant PI-SPI"
+              required
+            />
+            <p className="text-xs text-muted-foreground">
+              Copiez votre alias depuis votre application bancaire ou Mobile Money compatible PI-SPI. Les contributeurs l’utiliseront pour vous envoyer les fonds directement.
+            </p>
           </div>
         ) : (
           <div className="space-y-2">

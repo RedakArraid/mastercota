@@ -3,6 +3,7 @@ import { HTTPException } from "hono/http-exception";
 import type { Context } from "hono";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { query } from "./db.js";
+import { isPispiMtlsConfigured } from "./pispi.js";
 
 export function validateEnvironment() {
   if (process.env.NODE_ENV !== "production") return;
@@ -11,13 +12,30 @@ export function validateEnvironment() {
   if (process.env.OTP_DEV_CODE || process.env.OTP_DEV_LOG === "1") throw new Error("Les options OTP de développement sont interdites en production");
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL manquant");
   if (!process.env.APP_URL?.startsWith("https://")) throw new Error("APP_URL HTTPS requis en production");
-  if (process.env.PISPI_ENABLED === "true") {
+  if (process.env.PISPI_ENABLED === "true" && !isPispiMtlsConfigured()) {
     throw new Error("PI-SPI production est bloqué tant que le mTLS/PICERT du participant n’est pas installé");
+  }
+  const paystackKey = process.env.PAYSTACK_SECRET_KEY ?? "";
+  const pispiPrimaryReady =
+    process.env.PISPI_ENABLED === "true" &&
+    process.env.PLATFORM_PAYMENT_PRIMARY === "pispi" &&
+    isPispiMtlsConfigured();
+  if (paystackKey && !paystackKey.startsWith("sk_live_")) {
+    throw new Error("PAYSTACK_SECRET_KEY live (sk_live_…) requis en production");
+  }
+  if (!paystackKey && !pispiPrimaryReady) {
+    console.warn("[security] PAYSTACK_SECRET_KEY non configurée : les paiements de frais Paystack resteront indisponibles jusqu’à configuration.");
   }
 }
 
 export function clientAddress(c: Context): string {
-  if (process.env.TRUST_PROXY === "true") return c.req.header("x-real-ip") || "unknown-proxy";
+  if (process.env.TRUST_PROXY === "true") {
+    const realIp = c.req.header("x-real-ip")?.trim();
+    if (realIp) return realIp;
+    const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+    if (forwarded) return forwarded;
+    try { return getConnInfo(c).remote.address ?? "unknown-proxy"; } catch { return "unknown-proxy"; }
+  }
   try { return getConnInfo(c).remote.address ?? "unknown"; } catch { return "local-test"; }
 }
 

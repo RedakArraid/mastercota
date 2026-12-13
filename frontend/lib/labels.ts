@@ -29,6 +29,7 @@ export function paymentMethodLabel(method: string | null | undefined): string {
   if (m.includes("mobile") || m === "mobile_money") return "Mobile Money";
   if (m.includes("card")) return "Carte";
   if (m.includes("bank")) return "Banque";
+  if (m.includes("pispi")) return "PI-SPI (direct)";
   if (m.includes("wave")) return "Wave (direct)";
   if (m.includes("manual")) return "Manuel";
   return method;

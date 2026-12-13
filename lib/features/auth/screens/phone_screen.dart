@@ -1,10 +1,13 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../providers/auth_provider.dart';
+import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/countries.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
@@ -26,9 +29,20 @@ class _PhoneScreenState extends ConsumerState<PhoneScreen> {
 
   String get _fullPhone => _country.e164(_phoneController.text.trim());
 
+  late final TapGestureRecognizer _cguRecognizer = TapGestureRecognizer()
+    ..onTap = () => _openLegal('${AppConstants.appBaseUrl}/p/cgu');
+  late final TapGestureRecognizer _privacyRecognizer = TapGestureRecognizer()
+    ..onTap = () => _openLegal('${AppConstants.appBaseUrl}/p/confidentialite');
+
+  Future<void> _openLegal(String url) async {
+    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+  }
+
   @override
   void dispose() {
     _phoneController.dispose();
+    _cguRecognizer.dispose();
+    _privacyRecognizer.dispose();
     super.dispose();
   }
 
@@ -306,9 +320,33 @@ class _PhoneScreenState extends ConsumerState<PhoneScreen> {
                 style: AppTextStyles.caption.copyWith(color: AppColors.ink3),
               ),
               const SizedBox(height: 12),
-              Text(
-                'En continuant, vous acceptez nos CGU et notre politique de confidentialité.',
-                style: AppTextStyles.caption.copyWith(color: AppColors.ink3),
+              Text.rich(
+                TextSpan(
+                  style: AppTextStyles.caption.copyWith(color: AppColors.ink3),
+                  children: [
+                    const TextSpan(text: 'En continuant, vous acceptez nos '),
+                    TextSpan(
+                      text: 'CGU',
+                      style: AppTextStyles.caption.copyWith(
+                        color: AppColors.ink,
+                        fontWeight: FontWeight.w600,
+                        decoration: TextDecoration.underline,
+                      ),
+                      recognizer: _cguRecognizer,
+                    ),
+                    const TextSpan(text: ' et notre '),
+                    TextSpan(
+                      text: 'politique de confidentialité',
+                      style: AppTextStyles.caption.copyWith(
+                        color: AppColors.ink,
+                        fontWeight: FontWeight.w600,
+                        decoration: TextDecoration.underline,
+                      ),
+                      recognizer: _privacyRecognizer,
+                    ),
+                    const TextSpan(text: '.'),
+                  ],
+                ),
               ),
               const SizedBox(height: 32),
               GestureDetector(

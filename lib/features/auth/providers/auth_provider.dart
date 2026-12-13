@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/services/api_service.dart';
 import '../../cotisation/providers/cotisation_provider.dart';
 
@@ -53,11 +54,34 @@ class AuthNotifier extends StateNotifier<AsyncValue<void>> {
     }
   }
 
+  Future<void> _clearLocalDrafts() async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in prefs.getKeys().toList()) {
+      if (key.startsWith('cotisation_draft_') ||
+          key.startsWith('manual_contribution_') ||
+          key.startsWith('wave_transfer_')) {
+        await prefs.remove(key);
+      }
+    }
+  }
+
   Future<void> signOut() async {
     try {
       await ApiService.post('/api/auth/logout');
     } catch (_) {}
     await ApiService.setToken(null);
+    await _clearLocalDrafts();
+    _ref.invalidate(userProfileProvider);
+    _ref.invalidate(userCotisationsProvider);
+    _ref.invalidate(cotisationByIdProvider);
+    _ref.invalidate(contributionsProvider);
+    state = const AsyncValue.data(null);
+  }
+
+  Future<void> deleteAccount() async {
+    await ApiService.delete('/api/profile', body: {'confirm': true});
+    await ApiService.setToken(null);
+    await _clearLocalDrafts();
     _ref.invalidate(userProfileProvider);
     _ref.invalidate(userCotisationsProvider);
     _ref.invalidate(cotisationByIdProvider);

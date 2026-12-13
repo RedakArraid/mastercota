@@ -4,8 +4,18 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { LogOut, ShieldCheck, UserRound, Wallet } from "lucide-react";
+import { Download, LogOut, ShieldCheck, Trash2, UserRound, Wallet } from "lucide-react";
+import { usePwaInstall } from "@/components/pwa-provider";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
@@ -14,10 +24,13 @@ import type { SiteConfig, UserProfile } from "@/lib/types";
 
 export default function ProfilePage() {
   const router = useRouter();
+  const { canInstall, isInstalled, isIosSafari, installApp } = usePwaInstall();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [config, setConfig] = useState<SiteConfig | null>(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
@@ -55,9 +68,32 @@ export default function ProfilePage() {
   }
 
   async function signOut() {
-    await api("/api/auth/logout", { method: "POST" });
-    router.replace("/auth/phone");
-    router.refresh();
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      /* ignore network errors when clearing session */
+    } finally {
+      router.replace("/auth/phone");
+      router.refresh();
+    }
+  }
+
+  async function deleteAccount() {
+    setDeleting(true);
+    try {
+      await api("/api/profile", {
+        method: "DELETE",
+        body: JSON.stringify({ confirm: true }),
+      });
+      toast.success("Compte supprimé");
+      setDeleteOpen(false);
+      router.replace("/auth/phone");
+      router.refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Suppression impossible");
+    } finally {
+      setDeleting(false);
+    }
   }
 
   if (loadError) {
@@ -73,7 +109,9 @@ export default function ProfilePage() {
     );
   }
 
-  const waveConfigured = Boolean(profile?.wave_pay_link || profile?.wave_phone);
+  const waveConfigured = Boolean(
+    profile?.wave_pay_link || profile?.wave_phone || profile?.pispi_alias
+  );
 
   return (
     <div className="mc-page">
@@ -141,12 +179,15 @@ export default function ProfilePage() {
               </div>
               <h2 className="mt-5 text-xl font-bold">Recevoir les contributions</h2>
               <p className="mt-2 text-sm leading-6 text-white/60">
-                {profile?.wave_payout_mode === "phone" ||
-                (!profile?.wave_pay_link && profile?.wave_phone)
-                  ? "Mode numéro Wave : les participants envoient manuellement au numéro enregistré."
-                  : profile?.wave_pay_link
-                    ? "Mode Wave Business : paiement en un clic avec montant prérempli."
-                    : "Configurez votre mode de réception avant de partager une cotisation."}
+                {profile?.wave_payout_mode === "pispi" ||
+                (!profile?.wave_pay_link && !profile?.wave_phone && profile?.pispi_alias)
+                  ? "Mode alias PI-SPI : réception directe depuis toute banque ou Mobile Money UEMOA."
+                  : profile?.wave_payout_mode === "phone" ||
+                      (!profile?.wave_pay_link && profile?.wave_phone)
+                    ? "Mode numéro Wave : les participants envoient manuellement au numéro enregistré."
+                    : profile?.wave_pay_link
+                      ? "Mode Wave Business : paiement en un clic avec montant prérempli."
+                      : "Configurez votre mode de réception avant de partager une cotisation."}
               </p>
             </div>
 
@@ -158,6 +199,16 @@ export default function ProfilePage() {
                   </p>
                   <p className="mt-1 break-all text-xs font-medium text-ink">
                     {profile.wave_pay_link}
+                  </p>
+                </div>
+              ) : null}
+              {profile?.pispi_alias ? (
+                <div className="mb-4 rounded-2xl bg-secondary/60 p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">
+                    Alias PI-SPI
+                  </p>
+                  <p className="mt-1 break-all font-mono text-xs font-medium text-ink">
+                    {profile.pispi_alias}
                   </p>
                 </div>
               ) : null}
@@ -212,9 +263,57 @@ export default function ProfilePage() {
               </div>
             </>
           ) : null}
+
+          {!isInstalled && (canInstall || isIosSafari) ? (
+            <>
+              <Separator className="my-5" />
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-sm font-semibold text-ink">
+                    Installer l’application
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {isIosSafari
+                      ? "Sur iPhone/iPad : appuyez sur Partager puis « Sur l’écran d’accueil »."
+                      : "Ajoutez Mastercota sur votre écran d’accueil pour un accès direct."}
+                  </p>
+                </div>
+                {canInstall ? (
+                  <Button variant="outline" size="sm" onClick={installApp}>
+                    <Download className="size-4" />
+                    Installer Mastercota
+                  </Button>
+                ) : null}
+              </div>
+            </>
+          ) : null}
         </section>
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+            <DialogTrigger asChild>
+              <Button variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/10">
+                <Trash2 className="size-4" />
+                Supprimer mon compte
+              </Button>
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Supprimer définitivement votre compte ?</DialogTitle>
+                <DialogDescription>
+                  Toutes vos cotisations et données de profil seront définitivement supprimées. Cette action est irréversible.
+                </DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setDeleteOpen(false)} disabled={deleting}>
+                  Annuler
+                </Button>
+                <Button variant="destructive" onClick={deleteAccount} disabled={deleting}>
+                  {deleting ? "Suppression…" : "Confirmer la suppression"}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
           <Button variant="destructive" onClick={signOut}>
             <LogOut className="size-4" />
             Se déconnecter

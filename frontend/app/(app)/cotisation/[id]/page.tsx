@@ -15,6 +15,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -79,6 +81,10 @@ export default function CotisationDetailPage() {
   const [mSaving, setMSaving] = useState(false);
   const [extending, setExtending] = useState(false);
   const [payingFee, setPayingFee] = useState(false);
+  const [paymentIdAction, setPaymentIdAction] = useState<"pay-fee" | "extend" | null>(null);
+  const [paymentIdentifier, setPaymentIdentifier] = useState("");
+  const [paymentIdError, setPaymentIdError] = useState<string | null>(null);
+  const autoPromptedPay = useRef(false);
   const manualSubmission = usePendingSubmission<ManualPayload>(`mastercota:manual:${id}`);
 
   function resetInfo(cot: Cotisation) {
@@ -122,9 +128,27 @@ export default function CotisationDetailPage() {
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 8000);
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 8000);
     return () => clearInterval(t);
   }, [load]);
+
+  useEffect(() => {
+    if (
+      autoPromptedPay.current ||
+      !cotisation ||
+      cotisation.status !== "pending_fee"
+    ) {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("pay") === "1") {
+      autoPromptedPay.current = true;
+      setPaymentIdError(null);
+      setPaymentIdAction("pay-fee");
+    }
+  }, [cotisation]);
 
   const publicUrl = useMemo(() => {
     if (!cotisation) return "";
@@ -233,21 +257,39 @@ export default function CotisationDetailPage() {
     } finally { setChangingStatus(false); }
   }
 
-  async function resumeFeePayment() {
+  async function resumeFeePayment(identifier?: string) {
     setPayingFee(true);
     try {
       const data = await api<{
         authorization_url?: string;
         payment_required?: boolean;
         reference?: string;
-      }>(`/api/cotisations/${id}/pay-fee`, { method: "POST" });
+      }>(`/api/cotisations/${id}/pay-fee`, {
+        method: "POST",
+        body: identifier
+          ? JSON.stringify({ payment_identifier: identifier })
+          : undefined,
+      });
+      setPaymentIdAction(null);
       if (data.authorization_url) {
         window.location.href = data.authorization_url;
         return;
       }
-      if (data.reference) { router.push(`/cotisation/${id}/frais?ref=${encodeURIComponent(data.reference)}`); return; }
+      if (data.reference) {
+        router.push(`/cotisation/${id}/frais?ref=${encodeURIComponent(data.reference)}`);
+        return;
+      }
       toast.error("Paiement indisponible");
     } catch (err) {
+      if (
+        !identifier &&
+        err instanceof ApiError &&
+        err.data?.payment_action_required === "payment_identifier"
+      ) {
+        setPaymentIdError(null);
+        setPaymentIdAction("pay-fee");
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "Erreur");
     } finally {
       setPayingFee(false);
@@ -279,8 +321,9 @@ export default function CotisationDetailPage() {
     }
   }
 
-  async function extendCotisation() {
+  async function extendCotisation(identifier?: string) {
     if (
+      !identifier &&
       !confirm(
         "Prolonger de 10 jours pour 2 000 FCFA ? (dans la limite de 60 jours au total)"
       )
@@ -294,18 +337,51 @@ export default function CotisationDetailPage() {
         fee?: number;
         reference?: string;
         error?: string;
-      }>(`/api/cotisations/${id}/extend`, { method: "POST" });
+      }>(`/api/cotisations/${id}/extend`, {
+        method: "POST",
+        body: identifier
+          ? JSON.stringify({ payment_identifier: identifier })
+          : undefined,
+      });
+      setPaymentIdAction(null);
       if (data.authorization_url) {
         toast.message(`Frais de prolongation : ${formatAmount(data.fee ?? 2000)}`);
         window.location.href = data.authorization_url;
         return;
       }
-      if (data.reference) { router.push(`/cotisation/${id}/frais?ref=${encodeURIComponent(data.reference)}`); return; }
+      if (data.reference) {
+        router.push(`/cotisation/${id}/frais?ref=${encodeURIComponent(data.reference)}`);
+        return;
+      }
       toast.error("Prolongation impossible");
     } catch (err) {
+      if (
+        !identifier &&
+        err instanceof ApiError &&
+        err.data?.payment_action_required === "payment_identifier"
+      ) {
+        setPaymentIdError(null);
+        setPaymentIdAction("extend");
+        return;
+      }
       toast.error(err instanceof Error ? err.message : "Erreur");
     } finally {
       setExtending(false);
+    }
+  }
+
+  async function submitPaymentIdentifier(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = paymentIdentifier.trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(trimmed)) {
+      setPaymentIdError("Saisissez un identifiant de paiement valide (alias UUID).");
+      return;
+    }
+    setPaymentIdError(null);
+    if (paymentIdAction === "extend") {
+      await extendCotisation(trimmed);
+    } else if (paymentIdAction === "pay-fee") {
+      await resumeFeePayment(trimmed);
     }
   }
 
@@ -479,7 +555,7 @@ export default function CotisationDetailPage() {
           </p>
           <Button
             className="mt-3"
-            onClick={resumeFeePayment}
+            onClick={() => resumeFeePayment()}
             disabled={payingFee}
           >
             {payingFee ? "Redirection…" : "Payer les frais"}
@@ -489,12 +565,13 @@ export default function CotisationDetailPage() {
 
       {!cotisation.owner_wave_pay_link &&
       !cotisation.owner_wave_phone &&
+      !cotisation.owner_pispi_alias &&
       cotisation.status !== "pending_fee" ? (
         <div className="mc-panel border-amber-500/30 bg-amber-50/70 p-5 text-sm">
           <p className="font-medium text-ink">Réception non configurée</p>
           <p className="mt-1 text-muted-foreground">
-            Configurez votre mode de réception avant de partager. Aujourd’hui,
-            Mastercota prend en charge Wave Business ou votre numéro Wave.
+            Configurez votre mode de réception avant de partager (Wave ou alias
+            PI-SPI).
           </p>
           <Button asChild size="sm" variant="secondary" className="mt-3">
             <Link href="/profile/payout">Configurer la réception</Link>
@@ -611,7 +688,7 @@ export default function CotisationDetailPage() {
         {cotisation.lifecycle?.can_extend ? (
           <Button
             variant="outline"
-            onClick={extendCotisation}
+            onClick={() => extendCotisation()}
             disabled={extending}
           >
             {extending ? "…" : "Prolonger +10 j (2 000 F)"}
@@ -619,13 +696,71 @@ export default function CotisationDetailPage() {
         ) : null}
       </div>
 
-      <div className="flex items-center gap-3 rounded-2xl border border-border/80 bg-white/70 px-4 py-3">
-        <span className="min-w-0 flex-1 break-all text-xs text-muted-foreground sm:text-sm">{publicUrl}</span>
-        <Button size="sm" variant="ghost" onClick={copyLink}>
-          <Copy className="size-3.5" />
-          Copier
-        </Button>
-      </div>
+      <Dialog
+        open={paymentIdAction !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPaymentIdAction(null);
+            setPaymentIdError(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {paymentIdAction === "extend"
+                ? "Prolonger la cotisation"
+                : "Régler les frais de la cotisation"}
+            </DialogTitle>
+            <DialogDescription>
+              Saisissez votre identifiant de paiement (alias UUID) pour recevoir
+              une demande de validation dans votre application bancaire ou
+              mobile money.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={submitPaymentIdentifier} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="payment-identifier">Identifiant de paiement</Label>
+              <Input
+                id="payment-identifier"
+                value={paymentIdentifier}
+                onChange={(e) => {
+                  setPaymentIdentifier(e.target.value);
+                  if (paymentIdError) setPaymentIdError(null);
+                }}
+                placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
+                required
+              />
+              {paymentIdError ? (
+                <p className="text-xs text-destructive">{paymentIdError}</p>
+              ) : null}
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setPaymentIdAction(null)}
+                disabled={payingFee || extending}
+              >
+                Annuler
+              </Button>
+              <Button type="submit" disabled={payingFee || extending}>
+                {payingFee || extending ? "Envoi…" : "Envoyer la demande"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {cotisation.status !== "pending_fee" ? (
+        <div className="flex items-center gap-3 rounded-2xl border border-border/80 bg-white/70 px-4 py-3">
+          <span className="min-w-0 flex-1 break-all text-xs text-muted-foreground sm:text-sm">{publicUrl}</span>
+          <Button size="sm" variant="ghost" onClick={copyLink}>
+            <Copy className="size-3.5" />
+            Copier
+          </Button>
+        </div>
+      ) : null}
 
       <Tabs defaultValue="contributions">
         <TabsList className="w-full">

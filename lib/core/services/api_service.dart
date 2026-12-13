@@ -8,7 +8,8 @@ import '../constants/app_constants.dart';
 class ApiException implements Exception {
   final String message;
   final int statusCode;
-  const ApiException(this.message, this.statusCode);
+  final Map<String, dynamic>? data;
+  const ApiException(this.message, this.statusCode, {this.data});
   @override
   String toString() => message;
 }
@@ -89,6 +90,20 @@ class ApiService {
     return _decode(res);
   }
 
+  static Future<Map<String, dynamic>> delete(
+    String path, {
+    Map<String, dynamic>? body,
+  }) async {
+    final res = await client
+        .delete(
+          Uri.parse('${AppConstants.apiBaseUrl}$path'),
+          headers: _headers,
+          body: body == null ? null : jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 30));
+    return _decode(res);
+  }
+
   static Future<Map<String, dynamic>> _decode(http.Response res) async {
     if (res.statusCode == 401 && isAuthenticated) await setToken(null);
     dynamic data;
@@ -99,7 +114,11 @@ class ApiService {
     }
     if (res.statusCode >= 400) {
       final msg = data is Map ? (data['error'] ?? res.body) : res.body;
-      throw ApiException(msg.toString(), res.statusCode);
+      throw ApiException(
+        msg.toString(),
+        res.statusCode,
+        data: data is Map<String, dynamic> ? data : null,
+      );
     }
     return data is Map<String, dynamic> ? data : {'data': data};
   }

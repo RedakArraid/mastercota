@@ -170,6 +170,8 @@ class HomeScreen extends ConsumerWidget {
                         ? null
                         : profile['wave_payout_mode'] == 'business'
                         ? profile['wave_pay_link']
+                        : profile['wave_payout_mode'] == 'pispi'
+                        ? profile['pispi_alias']
                         : profile['wave_phone'];
                     if (wave is String && wave.isNotEmpty) {
                       return const SizedBox.shrink();

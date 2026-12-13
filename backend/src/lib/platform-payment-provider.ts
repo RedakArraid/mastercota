@@ -1,4 +1,5 @@
 import { query, transaction } from "./db.js";
+import { isPispiMtlsConfigured } from "./pispi.js";
 
 export type PlatformPaymentProvider = "pispi" | "paystack";
 
@@ -74,20 +75,31 @@ export function platformPaymentAvailability(): PlatformPaymentAvailability[] {
   const pispiApiKey = (process.env.PISPI_API_KEY || "").trim();
   const pispiPayeeAlias = (process.env.PISPI_PAYEE_ALIAS || "").trim();
   const pispiEnvironment = (process.env.PISPI_ENVIRONMENT || "sandbox").trim().toLowerCase();
+  const pispiEnvReady =
+    pispiEnvironment === "sandbox" ||
+    (pispiEnvironment === "production" && isPispiMtlsConfigured());
+  const pispiCredsReady =
+    Boolean(pispiParticipant) &&
+    Boolean(pispiBaseUrl) &&
+    Boolean(pispiTokenUrl) &&
+    Boolean(pispiClientId) &&
+    Boolean(pispiClientSecret) &&
+    Boolean(pispiApiKey) &&
+    Boolean(pispiPayeeAlias);
   const paystackEnabled = Boolean((process.env.PAYSTACK_SECRET_KEY || "").trim());
 
   return [
     {
       provider: "pispi",
-      enabled: pispiEnabled && pispiEnvironment === "sandbox" && Boolean(pispiParticipant) && Boolean(pispiBaseUrl) && Boolean(pispiTokenUrl) && Boolean(pispiClientId) && Boolean(pispiClientSecret) && Boolean(pispiApiKey) && Boolean(pispiPayeeAlias),
+      enabled: pispiEnabled && pispiEnvReady && pispiCredsReady,
       ...(
-        pispiEnabled && pispiEnvironment === "sandbox" && pispiParticipant && pispiBaseUrl && pispiTokenUrl && pispiClientId && pispiClientSecret && pispiApiKey && pispiPayeeAlias
+        pispiEnabled && pispiEnvReady && pispiCredsReady
           ? {}
           : {
               reason:
-                pispiEnvironment === "production"
+                pispiEnvironment === "production" && !isPispiMtlsConfigured()
                   ? "PI-SPI production reste bloqué jusqu’à l’installation mTLS/PICERT du participant."
-                  : "PI-SPI sandbox nécessite participant, URLs, OAuth2, clé API et alias bénéficiaire.",
+                  : "PI-SPI nécessite participant, URLs, OAuth2, clé API et alias bénéficiaire.",
             }
       ),
     },

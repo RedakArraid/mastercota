@@ -65,6 +65,7 @@ export default async function HomePage() {
       mode: profile.wave_payout_mode,
       wavePayLink: profile.wave_pay_link,
       wavePhone: profile.wave_phone,
+      pispiAlias: profile.pispi_alias,
     });
 
   return (

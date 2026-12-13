@@ -9,8 +9,9 @@ CREATE TABLE IF NOT EXISTS users (
   paystack_subaccount_id text,
   wave_phone  text,
   wave_pay_link text,
+  pispi_alias text,
   wave_payout_mode text
-                CHECK (wave_payout_mode IS NULL OR wave_payout_mode IN ('business', 'phone')),
+                CHECK (wave_payout_mode IS NULL OR wave_payout_mode IN ('business', 'phone', 'pispi')),
   role        text NOT NULL DEFAULT 'user'
                 CHECK (role IN ('user', 'admin')),
   created_at  timestamptz NOT NULL DEFAULT now()

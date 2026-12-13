@@ -1,6 +1,11 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import https from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   createPispiRequestToPay,
   getPispiRequestToPay,
@@ -131,4 +136,89 @@ test("PI-SPI webhook transaction extraction is duplicate-safe", () => {
   );
   assert.deepEqual(pispiWebhookTxIds({ txId }), [txId]);
   assert.deepEqual(pispiWebhookTxIds(null), []);
+});
+
+test("PI-SPI caches write and read OAuth2 tokens independently", async () => {
+  await createPispiRequestToPay({ txId, payerAlias, amount: 3000, purpose: "create", cotisationId: randomUUID() });
+  await getPispiRequestToPay(txId);
+  await createPispiRequestToPay({ txId: randomUUID(), payerAlias, amount: 2000, purpose: "extend", cotisationId: randomUUID() });
+  await getPispiRequestToPay(txId);
+  assert.equal(calls.filter(call => call.url.includes("/oauth2/token")).length, 2);
+});
+
+test("PI-SPI unlocks production and authenticates via real mTLS/PICERT client certificate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pispi-mtls-"));
+  let server: https.Server | null = null;
+  try {
+    const openssl = (args: string[]) => execFileSync("openssl", args, { stdio: "pipe" });
+    const caKey = join(dir, "ca.key");
+    const caCrt = join(dir, "ca.crt");
+    const srvKey = join(dir, "server.key");
+    const srvCsr = join(dir, "server.csr");
+    const srvCrt = join(dir, "server.crt");
+    const srvExt = join(dir, "server.ext");
+    const cliKey = join(dir, "client.key");
+    const cliCsr = join(dir, "client.csr");
+    const cliCrt = join(dir, "client.crt");
+
+    openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", caKey, "-out", caCrt, "-days", "1", "-subj", "/CN=Test-PICERT-CA"]);
+    openssl(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", srvKey, "-out", srvCsr, "-subj", "/CN=127.0.0.1"]);
+    execFileSync("sh", ["-c", `printf "subjectAltName=IP:127.0.0.1,DNS:localhost\n" > "${srvExt}"`]);
+    openssl(["x509", "-req", "-in", srvCsr, "-CA", caCrt, "-CAkey", caKey, "-CAcreateserial", "-out", srvCrt, "-days", "1", "-extfile", srvExt]);
+    openssl(["req", "-newkey", "rsa:2048", "-nodes", "-keyout", cliKey, "-out", cliCsr, "-subj", "/CN=SOUBA-DIGITAL-CLIENT"]);
+    openssl(["x509", "-req", "-in", cliCsr, "-CA", caCrt, "-CAkey", caKey, "-CAcreateserial", "-out", cliCrt, "-days", "1"]);
+
+    server = https.createServer(
+      {
+        key: readFileSync(srvKey),
+        cert: readFileSync(srvCrt),
+        ca: readFileSync(caCrt),
+        requestCert: true,
+        rejectUnauthorized: true,
+      },
+      (req, res) => {
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          const cert = (req.socket as import("node:tls").TLSSocket).getPeerCertificate();
+          assert.equal(cert.subject?.CN, "SOUBA-DIGITAL-CLIENT");
+          res.setHeader("Content-Type", "application/json");
+          if (req.url === "/oauth2/token") {
+            res.end(JSON.stringify({ access_token: "mtls_token", expires_in: 300 }));
+            return;
+          }
+          if (req.url === "/piz/v1/demandes-paiements" && req.method === "POST") {
+            const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            res.end(JSON.stringify({ ...payload, statut: "ENVOYE", end2endId: "E2E-MTLS" }));
+            return;
+          }
+          res.statusCode = 404;
+          res.end("{}");
+        });
+      }
+    );
+
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address() as { port: number };
+    process.env.PISPI_ENVIRONMENT = "production";
+    process.env.PISPI_API_BASE_URL = `https://127.0.0.1:${address.port}/piz/v1`;
+    process.env.PISPI_TOKEN_URL = `https://127.0.0.1:${address.port}/oauth2/token`;
+    process.env.PISPI_MTLS_CERT_PATH = cliCrt;
+    process.env.PISPI_MTLS_KEY_PATH = cliKey;
+    process.env.PISPI_MTLS_CA_PATH = caCrt;
+
+    assert.equal(pispiConfig().environment, "production");
+    const created = await createPispiRequestToPay({
+      txId,
+      payerAlias,
+      amount: 4000,
+      purpose: "create",
+      cotisationId: randomUUID(),
+    });
+    assert.equal(created.statut, "ENVOYE");
+    assert.equal(created.end2endId, "E2E-MTLS");
+  } finally {
+    if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

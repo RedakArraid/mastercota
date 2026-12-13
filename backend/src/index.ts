@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
-import { createHmac, randomUUID, timingSafeEqual } from "crypto";
+import { createHmac, timingSafeEqual } from "crypto";
 import { HTTPException } from "hono/http-exception";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
@@ -9,22 +9,20 @@ import { rateLimit, clientAddress } from "./lib/security.js";
 import { amountField, phoneField, textField, settingsField, optionalUrl, requestIdField } from "./lib/validation.js";
 import { query, transaction } from "./lib/db.js";
 import {
-  bearerUser,
   generateOtp,
   hashOtp,
   signSession,
+  verifyOtpHash,
   verifyToken,
 } from "./lib/auth.js";
 import { sendOtpWhatsApp, isOpenWaActive } from "./lib/openwa.js";
 import { paystackFetch } from "./lib/paystack.js";
 import { generateSlug } from "./lib/format.js";
-import { feesFromNet } from "./lib/fees.js";
 import {
   FREE_DURATION_DAYS,
   MAX_DURATION_DAYS,
   activatePlatformPayment,
   activatePispiPlatformPayment,
-  deadlineFromDuration,
   freeEligibleForPhone,
   getOwnerPhone,
   initializePlatformFeePaystack,
@@ -33,7 +31,7 @@ import {
   canExtend,
   EXTENSION_DAYS,
 } from "./lib/billing.js";
-import { normalizeWavePhone, normalizeWavePayLink } from "./lib/wave.js";
+import { normalizeWavePhone, normalizeWavePayLink, normalizePispiAlias } from "./lib/wave.js";
 import { getPispiRequestToPay, pispiStatus, pispiWebhookTxIds, verifyPispiWebhookSignature } from "./lib/pispi.js";
 import { activePlatformPaymentProvider, assertPlatformPaymentProviderAvailable, type PlatformPaymentProvider } from "./lib/platform-payment-provider.js";
 import { adminRoutes } from "./admin.js";
@@ -90,7 +88,7 @@ app.use("/api/*", async (c, next) => {
 app.onError((error, c) => {
   if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
   if (error instanceof SyntaxError) return c.json({ error: "JSON invalide" }, 400);
-  console.error("[api]", c.req.method, c.req.path, error.name);
+  console.error("[api]", c.req.method, c.req.path, error.name, error.message, error.stack);
   return c.json({ error: "Une erreur est survenue. Réessayez." }, 500);
 });
 
@@ -117,7 +115,8 @@ app.post("/api/auth/send-otp", async c => {
   });
   try {
     if (active) await sendOtpWhatsApp(phone, code);
-  } catch {
+  } catch (err) {
+    console.error("[openwa] sendOtp failed:", err instanceof Error ? err.message : err);
     await query("UPDATE otp_codes SET consumed_at = now() WHERE id = $1", [id]);
     return c.json({ error: "Envoi WhatsApp impossible. Réessayez dans une minute." }, 503);
   }
@@ -135,7 +134,7 @@ app.post("/api/auth/verify-otp", async c => {
     const { rows } = await client.query(`SELECT * FROM otp_codes WHERE phone = $1 AND consumed_at IS NULL AND expires_at > now() ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [phone]);
     const otp = rows[0];
     if (!otp || otp.attempts >= 5) return false;
-    if (otp.code_hash !== hashOtp(token)) {
+    if (!verifyOtpHash(otp.code_hash, token)) {
       await client.query("UPDATE otp_codes SET attempts = attempts + 1 WHERE id = $1", [otp.id]);
       return false;
     }
@@ -172,6 +171,23 @@ app.get("/api/auth/me", async c => {
   return c.json({ user: rows[0] });
 });
 
+app.delete("/api/profile", async (c) => {
+  const session = await requireUser(c);
+  if (!session) return c.json({ error: "Unauthorized" }, 401);
+  const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  if (body.confirm !== true) {
+    return c.json({ error: "Confirmation requise pour supprimer le compte" }, 400);
+  }
+  await transaction(async (client) => {
+    await client.query("DELETE FROM otp_codes WHERE phone = $1", [session.phone]);
+    // Keep phone_entitlements row so re-registration cannot bypass the 1-free-cotisation limit.
+    await client.query("DELETE FROM users WHERE id = $1", [session.id]);
+  });
+  const domain = cookieDomain();
+  deleteCookie(c, COOKIE, { path: "/", ...(domain ? { domain } : {}) });
+  return c.json({ ok: true });
+});
+
 export async function autoCloseExpiredCotisations() {
   await query("UPDATE cotisations SET status = 'closed', close_reason = 'expired' WHERE status = 'active' AND deadline < CURRENT_DATE");
   await query("DELETE FROM request_limits WHERE expires_at < now() - interval '1 day'");
@@ -189,6 +205,15 @@ app.get("/api/cotisations", async (c) => {
   );
   return c.json({ cotisations: rows });
 });
+
+function resolvePayoutMode(u: {
+  wave_payout_mode?: string | null;
+  wave_pay_link?: string | null;
+  pispi_alias?: string | null;
+  wave_phone?: string | null;
+}) {
+  return u.wave_payout_mode || (u.wave_pay_link ? "business" : u.pispi_alias ? "pispi" : "phone");
+}
 
 app.post("/api/cotisations", async c => {
   const session = await requireUser(c);
@@ -212,8 +237,10 @@ app.post("/api/cotisations", async c => {
     }
     const { rows: users } = await client.query("SELECT * FROM users WHERE id = $1", [session.id]);
     const user = users[0];
-    const mode = user.wave_payout_mode || (user.wave_pay_link ? "business" : "phone");
-    if (!(mode === "business" ? user.wave_pay_link : user.wave_phone)) throw new HTTPException(400, { message: "Configurez votre réception Wave avant de créer une cotisation" });
+    const mode = resolvePayoutMode(user);
+    if (!(mode === "business" ? user.wave_pay_link : mode === "pispi" ? user.pispi_alias : user.wave_phone)) {
+      throw new HTTPException(400, { message: "Configurez votre réception (Wave ou PI-SPI) avant de créer une cotisation" });
+    }
     await client.query("INSERT INTO phone_entitlements (phone) VALUES ($1) ON CONFLICT DO NOTHING", [user.phone]);
     const { rows: entitlements } = await client.query("SELECT * FROM phone_entitlements WHERE phone = $1 FOR UPDATE", [user.phone]);
     const quote = quoteDuration({ durationDays: body.duration_days, freeEligible: entitlements[0].free_cotisations_used < 1, useFree: body.use_free === true });
@@ -238,7 +265,8 @@ app.post("/api/cotisations", async c => {
     const payment = await initializePlatformFeePaystack({ userId: session.id, phone: session.phone, cotisationId: cotisation.id, purpose: "create", amount: Number(cotisation.platform_fee_amount), durationDays: cotisation.duration_days, callbackPath: `/cotisation/${cotisation.id}/frais` });
     const { rows: latest } = await query('SELECT * FROM cotisations WHERE id=$1', [cotisation.id]);
     return c.json({ cotisation: latest[0], ...publicCheckout(payment) }, 201);
-  } catch {
+  } catch (err) {
+    console.error("[billing] paystack init on create failed:", err instanceof Error ? err.message : err);
     // The saved cotisation can be resumed; never tell a client to create it again.
     const { rows: latest } = await query('SELECT * FROM cotisations WHERE id=$1', [cotisation.id]);
     return c.json({ cotisation: latest[0], reference: latest[0].platform_fee_reference, payment_required: latest[0].platform_fee_status === 'pending', payment_error: "Cotisation enregistrée. Ouvrez-la pour reprendre le paiement des frais." }, 201);
@@ -313,8 +341,9 @@ function publicCotisation(cot: Record<string, any>) {
     id: cot.id, slug: cot.slug, title: cot.title, description: cot.description,
     cover_url: cot.cover_url, status: cot.status, close_reason: cot.close_reason, deadline: cot.deadline, created_at: cot.created_at,
     settings, owner_name: cot.owner_name,
-    owner_wave_phone: cot.owner_wave_payout_mode === "business" ? null : cot.owner_wave_phone,
-    owner_wave_pay_link: cot.owner_wave_payout_mode === "phone" ? null : cot.owner_wave_pay_link,
+    owner_wave_phone: cot.owner_wave_payout_mode === "business" || cot.owner_wave_payout_mode === "pispi" ? null : cot.owner_wave_phone,
+    owner_wave_pay_link: cot.owner_wave_payout_mode === "phone" || cot.owner_wave_payout_mode === "pispi" ? null : cot.owner_wave_pay_link,
+    owner_pispi_alias: cot.owner_wave_payout_mode === "pispi" ? cot.owner_pispi_alias : null,
     owner_wave_payout_mode: cot.owner_wave_payout_mode,
     current_amount: settings.show_progress === false ? 0 : cot.current_amount,
     target_amount: settings.show_target_amount === false ? 0 : cot.target_amount,
@@ -340,7 +369,7 @@ for (const route of ["/api/cotisations/by-slug/:slug", "/api/cotisations/:id"]) 
   app.get(route, async c => {
     const slug = c.req.param("slug");
     const value = slug || c.req.param("id");
-    const { rows } = await query(`SELECT c.*, u.wave_phone AS owner_wave_phone, u.wave_pay_link AS owner_wave_pay_link, u.wave_payout_mode AS owner_wave_payout_mode, u.name AS owner_name FROM cotisations c JOIN users u ON u.id = c.owner_id WHERE ${slug ? "c.slug" : "c.id::text"} = $1`, [value]);
+    const { rows } = await query(`SELECT c.*, u.wave_phone AS owner_wave_phone, u.wave_pay_link AS owner_wave_pay_link, u.pispi_alias AS owner_pispi_alias, u.wave_payout_mode AS owner_wave_payout_mode, u.name AS owner_name FROM cotisations c JOIN users u ON u.id = c.owner_id WHERE ${slug ? "c.slug" : "c.id::text"} = $1`, [value]);
     const cot = rows[0];
     if (!cot) return c.json({ error: "Introuvable" }, 404);
     const session = await requireUser(c);
@@ -382,7 +411,7 @@ app.patch("/api/cotisations/:id", async c => {
     if (status === "active" && Number(cot.current_amount) >= target) status = "completed";
     const { rows: updated } = await client.query(`UPDATE cotisations AS c SET title=$1, description=$2, target_amount=$3, cover_url=$4, status=$5, settings=$6::jsonb, close_reason=$8, edit_version=c.edit_version+1
       FROM users AS u WHERE c.id=$7 AND u.id=c.owner_id
-      RETURNING c.*, u.wave_phone AS owner_wave_phone, u.wave_pay_link AS owner_wave_pay_link, u.wave_payout_mode AS owner_wave_payout_mode, u.name AS owner_name`, [
+      RETURNING c.*, u.wave_phone AS owner_wave_phone, u.wave_pay_link AS owner_wave_pay_link, u.pispi_alias AS owner_pispi_alias, u.wave_payout_mode AS owner_wave_payout_mode, u.name AS owner_name`, [
       body.title === undefined ? cot.title : textField(body.title, "Titre", 160),
       body.description === undefined ? cot.description : textField(body.description, "Description", 5000, false) || null,
       target, body.cover_url === undefined ? cot.cover_url : optionalUrl(body.cover_url), status,
@@ -417,7 +446,7 @@ app.post("/api/cotisations/:id/contributions", async c => {
   const requestId = requestIdField(body.request_id);
   if (!manual) await rateLimit(`contribution:${clientAddress(c)}`, 60, 3600);
   const result = await transaction(async client => {
-    const { rows: cots } = await client.query(`SELECT c.*, c.deadline < CURRENT_DATE AS expired, u.wave_payout_mode, u.wave_phone, u.wave_pay_link FROM cotisations c JOIN users u ON u.id=c.owner_id WHERE c.id::text=$1 FOR UPDATE OF c`, [c.req.param("id")]);
+    const { rows: cots } = await client.query(`SELECT c.*, c.deadline < CURRENT_DATE AS expired, u.wave_payout_mode, u.wave_phone, u.wave_pay_link, u.pispi_alias FROM cotisations c JOIN users u ON u.id=c.owner_id WHERE c.id::text=$1 FOR UPDATE OF c`, [c.req.param("id")]);
     const cot = cots[0];
     if (!cot) throw new HTTPException(404, { message: "Cotisation introuvable" });
     if (manual && session?.id !== cot.owner_id) throw new HTTPException(403, { message: "Forbidden" });
@@ -432,9 +461,22 @@ app.post("/api/cotisations/:id/contributions", async c => {
     if (cot.status === 'pending_fee' || cot.platform_fee_status === 'pending') throw new HTTPException(400, { message: 'Payez les frais de création avant d’enregistrer des contributions' });
     // This endpoint records money already transferred. Closing collection or changing its minimum must not hide a receipt.
     if (cot.status === 'active' && cot.expired) await client.query("UPDATE cotisations SET status='closed', close_reason='expired' WHERE id=$1", [cot.id]);
-    const mode = cot.wave_payout_mode || (cot.wave_pay_link ? "business" : "phone");
-    const { rows } = await client.query(`INSERT INTO contributions (cotisation_id, contributor_name, contributor_phone, amount, status, payment_method, note, request_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [cot.id, name, phone, amount, manual ? "paid" : "awaiting_confirmation", manual ? "manual" : mode === "business" ? "wave_business" : "wave_p2p", note, requestId ?? null]);
-    if (!manual) await client.query("INSERT INTO notifications (user_id,title,body,cotisation_id) VALUES ($1,$2,$3,$4)", [cot.owner_id, "Contribution à vérifier", `${name} signale un paiement de ${amount} FCFA. Vérifiez sa réception dans Wave.`, cot.id]);
+    const mode = resolvePayoutMode(cot);
+    const paymentMethod = manual
+      ? "manual"
+      : mode === "business"
+        ? "wave_business"
+        : mode === "pispi"
+          ? "pispi_direct"
+          : "wave_p2p";
+    const { rows } = await client.query(`INSERT INTO contributions (cotisation_id, contributor_name, contributor_phone, amount, status, payment_method, note, request_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [cot.id, name, phone, amount, manual ? "paid" : "awaiting_confirmation", paymentMethod, note, requestId ?? null]);
+    if (!manual) {
+      const notifBody =
+        mode === "pispi"
+          ? `${name} signale un paiement de ${amount} FCFA via PI-SPI. Vérifiez sa réception sur votre compte.`
+          : `${name} signale un paiement de ${amount} FCFA. Vérifiez sa réception dans Wave.`;
+      await client.query("INSERT INTO notifications (user_id,title,body,cotisation_id) VALUES ($1,$2,$3,$4)", [cot.owner_id, "Contribution à vérifier", notifBody, cot.id]);
+    }
     return rows[0];
   });
   return c.json({ contribution: manual ? result : { id: result.id, status: result.status, amount: result.amount } }, 201);
@@ -451,7 +493,7 @@ for (const action of ["confirm", "reject"] as const) {
       if (row.owner_id !== session.id) throw new HTTPException(403, { message: "Forbidden" });
       const target = action === "confirm" ? "paid" : "rejected";
       if (row.status === target) return row;
-      if (row.status !== "awaiting_confirmation" || !["wave_business", "wave_p2p"].includes(row.payment_method)) throw new HTTPException(400, { message: "Cette contribution ne peut plus être modifiée" });
+      if (row.status !== "awaiting_confirmation" || !["wave_business", "wave_p2p", "pispi_direct"].includes(row.payment_method)) throw new HTTPException(400, { message: "Cette contribution ne peut plus être modifiée" });
       const { rows: updated } = await client.query("UPDATE contributions SET status = $2 WHERE id = $1 RETURNING *", [row.id, target]);
       return updated[0];
     });
@@ -633,7 +675,7 @@ app.post("/api/cotisations/:id/extend", async (c) => {
     status: string;
   }>(
     `SELECT id, deadline, starts_at, extension_count, status
-     FROM cotisations WHERE id = $1 AND owner_id = $2`,
+     FROM cotisations WHERE id::text = $1 AND owner_id = $2`,
     [id, session.id]
   );
   if (!owned[0]) return c.json({ error: "Forbidden" }, 403);
@@ -644,6 +686,13 @@ app.post("/api/cotisations/:id/extend", async (c) => {
     extensionCount: Number(owned[0].extension_count),
   });
   if (!ext.ok) return c.json({ error: ext.error }, 400);
+
+  if (provider === "pispi" && (typeof body.payment_identifier !== "string" || !body.payment_identifier.trim())) {
+    return c.json({
+      error: "Identifiant de paiement requis",
+      payment_action_required: "payment_identifier",
+    }, 400);
+  }
 
   try {
     const payment = provider === "pispi"
@@ -701,7 +750,7 @@ app.post("/api/cotisations/:id/pay-fee", async (c) => {
     duration_days: number | null;
   }>(
     `SELECT id, status, platform_fee_amount, platform_fee_status, duration_days
-     FROM cotisations WHERE id = $1 AND owner_id = $2`,
+     FROM cotisations WHERE id::text = $1 AND owner_id = $2`,
     [id, session.id]
   );
   if (!owned[0]) return c.json({ error: "Forbidden" }, 403);
@@ -710,6 +759,13 @@ app.post("/api/cotisations/:id/pay-fee", async (c) => {
   }
   const fee = Number(owned[0].platform_fee_amount);
   if (!fee || fee <= 0) return c.json({ error: "Montant frais invalide" }, 400);
+
+  if (provider === "pispi" && (typeof body.payment_identifier !== "string" || !body.payment_identifier.trim())) {
+    return c.json({
+      error: "Identifiant de paiement requis",
+      payment_action_required: "payment_identifier",
+    }, 400);
+  }
 
   try {
     const payment = provider === "pispi"
@@ -779,16 +835,17 @@ app.patch("/api/profile", async (c) => {
 
   let wavePhone: string | null | undefined = undefined;
   let wavePayLink: string | null | undefined = undefined;
-  let waveMode: "business" | "phone" | null | undefined = undefined;
+  let pispiAlias: string | null | undefined = undefined;
+  let waveMode: "business" | "phone" | "pispi" | null | undefined = undefined;
 
   if (body.wave_payout_mode !== undefined) {
     const m = body.wave_payout_mode;
     if (m === null || m === "") {
       waveMode = null;
-    } else if (m === "business" || m === "phone") {
+    } else if (m === "business" || m === "phone" || m === "pispi") {
       waveMode = m;
     } else {
-      return c.json({ error: "Mode Wave invalide (business ou phone)" }, 400);
+      return c.json({ error: "Mode de réception invalide (business, phone ou pispi)" }, 400);
     }
   }
 
@@ -797,9 +854,6 @@ app.patch("/api/profile", async (c) => {
       wavePhone = null;
     } else {
       wavePhone = phoneField(normalizeWavePhone(String(body.wave_phone)));
-      if (!wavePhone) {
-        return c.json({ error: "Numéro Wave invalide" }, 400);
-      }
     }
   }
   if (body.wave_pay_link !== undefined) {
@@ -818,8 +872,24 @@ app.patch("/api/profile", async (c) => {
       }
     }
   }
+  if (body.pispi_alias !== undefined) {
+    if (body.pispi_alias === null || body.pispi_alias === "") {
+      pispiAlias = null;
+    } else {
+      pispiAlias = normalizePispiAlias(String(body.pispi_alias));
+      if (!pispiAlias) {
+        return c.json(
+          {
+            error:
+              "Alias PI-SPI invalide (4 à 120 caractères, sans espace)",
+          },
+          400
+        );
+      }
+    }
+  }
 
-  // Si on change de mode, on valide le champ requis et on peut vider l’autre
+  // Si on change de mode, on valide le champ requis et on peut vider les autres
   if (waveMode === "business") {
     const link =
       wavePayLink !== undefined
@@ -837,6 +907,7 @@ app.patch("/api/profile", async (c) => {
       );
     }
     if (wavePhone === undefined) wavePhone = null;
+    if (pispiAlias === undefined) pispiAlias = null;
   }
   if (waveMode === "phone") {
     const phone =
@@ -855,6 +926,26 @@ app.patch("/api/profile", async (c) => {
       );
     }
     if (wavePayLink === undefined) wavePayLink = null;
+    if (pispiAlias === undefined) pispiAlias = null;
+  }
+  if (waveMode === "pispi") {
+    const alias =
+      pispiAlias !== undefined
+        ? pispiAlias
+        : (
+            await query<{ pispi_alias: string | null }>(
+              `SELECT pispi_alias FROM users WHERE id = $1`,
+              [session.id]
+            )
+          ).rows[0]?.pispi_alias;
+    if (!alias) {
+      return c.json(
+        { error: "Ajoutez votre alias PI-SPI pour ce mode" },
+        400
+      );
+    }
+    if (wavePhone === undefined) wavePhone = null;
+    if (wavePayLink === undefined) wavePayLink = null;
   }
 
   const { rows } = await query(
@@ -863,8 +954,9 @@ app.patch("/api/profile", async (c) => {
        avatar_url = COALESCE($2, avatar_url),
        wave_phone = CASE WHEN $3::boolean THEN $4 ELSE wave_phone END,
        wave_pay_link = CASE WHEN $5::boolean THEN $6 ELSE wave_pay_link END,
-       wave_payout_mode = CASE WHEN $7::boolean THEN $8 ELSE wave_payout_mode END
-     WHERE id = $9 RETURNING *`,
+       wave_payout_mode = CASE WHEN $7::boolean THEN $8 ELSE wave_payout_mode END,
+       pispi_alias = CASE WHEN $9::boolean THEN $10 ELSE pispi_alias END
+     WHERE id = $11 RETURNING *`,
     [
       body.name === undefined ? null : textField(body.name, "Nom", 100),
       body.avatar_url === undefined ? null : optionalUrl(body.avatar_url),
@@ -874,10 +966,29 @@ app.patch("/api/profile", async (c) => {
       wavePayLink ?? null,
       waveMode !== undefined,
       waveMode,
+      pispiAlias !== undefined,
+      pispiAlias ?? null,
       session.id,
     ]
   );
   return c.json({ user: rows[0] });
+});
+
+app.delete("/api/profile", async (c) => {
+  const session = await requireUser(c);
+  if (!session) return c.json({ error: "Unauthorized" }, 401);
+  const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  if (body.confirm !== true) {
+    return c.json({ error: "Confirmation requise pour supprimer le compte" }, 400);
+  }
+  await transaction(async (client) => {
+    await client.query("DELETE FROM otp_codes WHERE phone = $1", [session.phone]);
+    // Keep phone_entitlements row so re-registration cannot bypass the 1-free-cotisation limit.
+    await client.query("DELETE FROM users WHERE id = $1", [session.id]);
+  });
+  const domain = cookieDomain();
+  deleteCookie(c, COOKIE, { path: "/", ...(domain ? { domain } : {}) });
+  return c.json({ ok: true });
 });
 
 app.get("/api/site-config", async (c) => {
@@ -901,8 +1012,9 @@ app.get("/api/pages", async (c) => {
     );
     return c.json({ pages: rows });
   } catch (e) {
+    console.error("[pages]", e);
     return c.json(
-      { error: e instanceof Error ? e.message : "Erreur", pages: [] },
+      { error: "Erreur lors du chargement des pages", pages: [] },
       500
     );
   }

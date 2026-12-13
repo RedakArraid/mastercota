@@ -17,6 +17,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { APP_URL } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Logo, LogoMark } from "@/components/logo";
@@ -77,8 +78,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   }, [pathname]);
 
   async function logout() {
-    await api("/api/auth/logout", { method: "POST" });
-    router.replace("/auth/phone");
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      /* ignore network errors */
+    } finally {
+      router.replace("/auth/phone");
+    }
   }
 
   if (loading) {
@@ -93,7 +99,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(ellipse_at_top,_#1a3360_0%,_#0b162c_70%)] p-6">
         <div className="w-full max-w-md rounded-2xl border border-white/10 bg-white/95 p-8 shadow-2xl">
-          <Logo href="/" size="sm" className="mb-4" />
+          <Logo href={APP_URL} size="sm" className="mb-4" />
           <h1 className="mt-2 text-2xl font-bold text-[#143268]">
             Administration
           </h1>
@@ -151,7 +157,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
       <div className="border-t border-white/10 p-4">
         <a
-          href="https://mastercota.com"
+          href={APP_URL}
           target="_blank"
           rel="noreferrer"
           className="mb-3 flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-white/45 hover:text-white/80"
@@ -218,8 +224,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
           <div className="hidden items-center gap-2 rounded-full border border-border/80 bg-white px-3 py-1.5 text-xs font-medium text-muted-foreground shadow-sm sm:flex">
-            <span className="mc-status-dot" />
-            Système opérationnel
+            Console d&apos;exploitation
           </div>
         </header>
 

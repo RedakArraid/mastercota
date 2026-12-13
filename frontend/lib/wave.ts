@@ -1,6 +1,6 @@
-/** Helpers Wave — mode Business (lien) ou Perso (numéro) */
+/** Helpers réception directe — Wave (Business / Perso) ou Alias PI-SPI */
 
-export type WavePayoutMode = "business" | "phone";
+export type WavePayoutMode = "business" | "phone" | "pispi";
 
 export function digitsOnly(phone: string) {
   return String(phone || "").replace(/\D/g, "");
@@ -49,15 +49,27 @@ export function normalizeWavePayLink(raw: string): string | null {
   }
 }
 
+export function normalizePispiAlias(raw: string): string | null {
+  const trimmed = String(raw || "").trim();
+  if (trimmed.length < 4 || trimmed.length > 120 || /[\s<>]/.test(trimmed)) return null;
+  return trimmed;
+}
+
 export function resolveWavePayoutMode(options: {
   mode?: WavePayoutMode | null;
   wavePayLink?: string | null;
   wavePhone?: string | null;
+  pispiAlias?: string | null;
 }): WavePayoutMode | null {
-  if (options.mode === "business" || options.mode === "phone") {
+  if (
+    options.mode === "business" ||
+    options.mode === "phone" ||
+    options.mode === "pispi"
+  ) {
     return options.mode;
   }
   if (options.wavePayLink) return "business";
+  if (options.pispiAlias) return "pispi";
   if (options.wavePhone) return "phone";
   return null;
 }
@@ -66,9 +78,11 @@ export function hasWavePayoutConfigured(options: {
   mode?: WavePayoutMode | null;
   wavePayLink?: string | null;
   wavePhone?: string | null;
+  pispiAlias?: string | null;
 }) {
   const mode = resolveWavePayoutMode(options);
   if (mode === "business") return Boolean(options.wavePayLink);
+  if (mode === "pispi") return Boolean(options.pispiAlias);
   if (mode === "phone") return Boolean(options.wavePhone);
   return false;
 }
@@ -114,11 +128,23 @@ export async function launchWavePhone(options: {
   return { mode: "phone", phoneDisplay: display };
 }
 
+export async function launchPispiAlias(options: {
+  pispiAlias: string;
+}): Promise<{ mode: "pispi"; pispiAlias: string }> {
+  try {
+    await navigator.clipboard.writeText(options.pispiAlias);
+  } catch {
+    /* ignore */
+  }
+  return { mode: "pispi", pispiAlias: options.pispiAlias };
+}
+
 export async function launchWavePayment(options: {
   amount: number;
   mode: WavePayoutMode;
   wavePayLink?: string | null;
   wavePhone?: string | null;
+  pispiAlias?: string | null;
   popup?: Window;
 }) {
   if (options.mode === "business") {
@@ -130,6 +156,12 @@ export async function launchWavePayment(options: {
       wavePayLink: options.wavePayLink,
       popup: options.popup,
     });
+  }
+  if (options.mode === "pispi") {
+    if (!options.pispiAlias) {
+      throw new Error("Alias PI-SPI manquant");
+    }
+    return launchPispiAlias({ pispiAlias: options.pispiAlias });
   }
   if (!options.wavePhone) {
     throw new Error("Numéro Wave manquant");

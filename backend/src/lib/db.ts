@@ -5,10 +5,15 @@ types.setTypeParser(1082, value => value);
 
 export const pool = new Pool({
   connectionTimeoutMillis: 5000,
+  idleTimeoutMillis: 30_000,
   statement_timeout: 30000,
   connectionString:
     process.env.DATABASE_URL ??
     "postgresql://mastercota:mastercota@localhost:5432/mastercota",
+});
+
+pool.on("error", (err) => {
+  console.error("[db] idle client error:", err.message);
 });
 
 export async function transaction<T>(work: (client: PoolClient) => Promise<T>, existingClient?: PoolClient): Promise<T> {

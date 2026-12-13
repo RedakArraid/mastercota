@@ -71,7 +71,11 @@ function FeeReturnInner() {
           setMessage("Paiement non effectué. Vous pouvez reprendre le paiement depuis la cotisation.");
         } else {
           setState("pending");
-          setMessage(data.payment?.status === "paid" ? "Paiement reçu. L’application du service reste à confirmer : ne payez pas une seconde fois." : "Paiement en cours de confirmation…");
+          setMessage(
+            data.payment?.status === "paid"
+              ? "Paiement reçu. L’application du service reste à confirmer : ne payez pas une seconde fois."
+              : "Paiement en cours de confirmation… Si une demande a été envoyée vers votre application bancaire ou mobile money, validez-la pour activer le service."
+          );
         }
       } catch (e) {
         if (cancelled) return;
@@ -85,7 +89,7 @@ function FeeReturnInner() {
   }, [ref, attempt]);
 
   useEffect(() => {
-    if (state !== "pending" || attempt >= 10) return;
+    if (state !== "pending" || attempt >= 40) return;
     const timer = setTimeout(() => setAttempt(n => n + 1), 3000);
     return () => clearTimeout(timer);
   }, [state, attempt]);
@@ -99,11 +103,11 @@ function FeeReturnInner() {
             : state === "review" ? "Paiement à régulariser"
             : state === "failed" ? "Paiement non effectué"
               : state === "error" ? "Paiement"
-                : state === "pending" && attempt >= 10 ? "Confirmation en attente" : "Vérification…"}
+                : state === "pending" && attempt >= 40 ? "Confirmation en attente" : "Vérification…"}
       </h1>
       <p className="text-muted-foreground">{message}</p>
       {state === "reviewed" && resolutionNote ? <div className="rounded-xl bg-secondary/50 p-4 text-left text-sm"><p className="mb-2 font-medium">Conclusion du support</p><p className="whitespace-pre-wrap break-words">{resolutionNote}</p></div> : null}
-      {state === "pending" && attempt >= 10 ? <p className="text-sm text-muted-foreground">La confirmation prend plus de temps que prévu. Vous pouvez revenir plus tard et vérifier à nouveau.</p> : null}
+      {state === "pending" && attempt >= 40 ? <p className="text-sm text-muted-foreground">La confirmation prend plus de temps que prévu. Vous pouvez revenir plus tard et vérifier à nouveau.</p> : null}
       {ref ? <p className="break-all text-xs text-muted-foreground">Référence : {ref}</p> : null}
       {fee != null && (state === "ok" || state === "review" || state === "reviewed") ? (
         <p className="text-sm font-medium">{formatAmount(fee)}</p>

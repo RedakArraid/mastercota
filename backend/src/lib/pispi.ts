@@ -1,4 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import https from "node:https";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const ECOMMERCE_CATEGORY = "521";
@@ -41,13 +43,103 @@ type PispiConfig = {
   payeeAlias: string;
   webhookSecret: string;
   scopePrefix: string;
+  apiKeyHeader: string;
+  mtlsOnToken: boolean;
   environment: "sandbox" | "production";
 };
 
-let cachedToken: { key: string; value: string; expiresAt: number } | null = null;
+const tokenCache = new Map<string, { value: string; expiresAt: number }>();
 
 function env(name: string): string {
   return (process.env[name] || "").trim();
+}
+
+export function isPispiMtlsConfigured(): boolean {
+  const hasP12 = Boolean(env("PISPI_MTLS_P12_PATH") || env("PISPI_MTLS_P12_BASE64"));
+  const hasPem =
+    Boolean(env("PISPI_MTLS_CERT_PATH") || env("PISPI_MTLS_CERT_BASE64")) &&
+    Boolean(env("PISPI_MTLS_KEY_PATH") || env("PISPI_MTLS_KEY_BASE64"));
+  return hasP12 || hasPem;
+}
+
+type MtlsCredentials = {
+  pfx?: Buffer;
+  cert?: Buffer;
+  key?: Buffer;
+  ca?: Buffer;
+  passphrase?: string;
+};
+
+function readCredential(pathVar: string, b64Var: string): Buffer | undefined {
+  const b64 = env(b64Var);
+  if (b64) return Buffer.from(b64, "base64");
+  const filePath = env(pathVar);
+  if (filePath) return readFileSync(filePath);
+  return undefined;
+}
+
+function loadMtlsCredentials(): MtlsCredentials | null {
+  if (!isPispiMtlsConfigured()) return null;
+  const passphrase = env("PISPI_MTLS_PASSPHRASE") || undefined;
+  const ca = readCredential("PISPI_MTLS_CA_PATH", "PISPI_MTLS_CA_BASE64");
+  const pfx = readCredential("PISPI_MTLS_P12_PATH", "PISPI_MTLS_P12_BASE64");
+  if (pfx) return { pfx, ...(ca ? { ca } : {}), ...(passphrase ? { passphrase } : {}) };
+  const cert = readCredential("PISPI_MTLS_CERT_PATH", "PISPI_MTLS_CERT_BASE64");
+  const key = readCredential("PISPI_MTLS_KEY_PATH", "PISPI_MTLS_KEY_BASE64");
+  if (!cert || !key) return null;
+  return { cert, key, ...(ca ? { ca } : {}), ...(passphrase ? { passphrase } : {}) };
+}
+
+async function transportFetch(
+  url: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string },
+  useMtls: boolean
+): Promise<{ ok: boolean; status: number; text: string }> {
+  const mtls = useMtls ? loadMtlsCredentials() : null;
+  if (!mtls) {
+    const response = await fetch(url, {
+      method: init.method ?? "GET",
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+      headers: init.headers,
+      body: init.body,
+    });
+    return { ok: response.ok, status: response.status, text: await response.text() };
+  }
+
+  const parsed = new URL(url);
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: init.method ?? "GET",
+        headers: init.headers,
+        timeout: DEFAULT_TIMEOUT_MS,
+        rejectUnauthorized: true,
+        ...mtls,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const status = res.statusCode ?? 0;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            text: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("PI-SPI request timeout"));
+    });
+    req.on("error", reject);
+    if (init.body) req.write(init.body);
+    req.end();
+  });
 }
 
 function requireHttps(name: string, value: string): string {
@@ -62,7 +154,7 @@ export function pispiConfig(): PispiConfig {
   if (environment !== "sandbox" && environment !== "production") {
     throw new Error("PISPI_ENVIRONMENT doit valoir sandbox ou production");
   }
-  if (environment === "production") {
+  if (environment === "production" && !isPispiMtlsConfigured()) {
     throw new Error("PI-SPI production nécessite le mTLS/PICERT du participant; l’adaptateur actuel est limité au sandbox");
   }
   return {
@@ -74,6 +166,8 @@ export function pispiConfig(): PispiConfig {
     payeeAlias: env("PISPI_PAYEE_ALIAS") || (() => { throw new Error("PISPI_PAYEE_ALIAS manquant"); })(),
     webhookSecret: env("PISPI_WEBHOOK_SECRET"),
     scopePrefix: env("PISPI_SCOPE_PREFIX") || "piz/",
+    apiKeyHeader: env("PISPI_API_KEY_HEADER") || "X-API-Key",
+    mtlsOnToken: env("PISPI_MTLS_TOKEN").toLowerCase() !== "false",
     environment,
   };
 }
@@ -86,8 +180,9 @@ async function accessToken(scopes: string[]): Promise<string> {
   const config = pispiConfig();
   const scope = scopeValue(config, scopes);
   const cacheKey = `${config.tokenUrl}|${config.clientId}|${scope}`;
-  if (cachedToken?.key === cacheKey && cachedToken.expiresAt > Date.now() + 60_000) {
-    return cachedToken.value;
+  const cached = tokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 60_000) {
+    return cached.value;
   }
   const body = new URLSearchParams({
     grant_type: "client_credentials",
@@ -95,44 +190,50 @@ async function accessToken(scopes: string[]): Promise<string> {
     client_secret: config.clientSecret,
     scope,
   });
-  const response = await fetch(config.tokenUrl, {
-    method: "POST",
-    signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body,
-  });
+  const response = await transportFetch(
+    config.tokenUrl,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    },
+    config.mtlsOnToken
+  );
   let data: PispiToken & { error?: string; error_description?: string };
   try {
-    data = await response.json() as PispiToken & { error?: string; error_description?: string };
+    data = JSON.parse(response.text) as PispiToken & { error?: string; error_description?: string };
   } catch {
     throw new Error("Réponse OAuth2 PI-SPI invalide");
   }
   if (!response.ok || !data.access_token) {
     throw new Error(data.error_description || data.error || "Authentification PI-SPI indisponible");
   }
-  cachedToken = {
-    key: cacheKey,
+  tokenCache.set(cacheKey, {
     value: data.access_token,
     expiresAt: Date.now() + Math.max(60, Number(data.expires_in || 300)) * 1000,
-  };
+  });
   return data.access_token;
 }
 
-async function apiFetch(path: string, init: RequestInit | undefined, scopes: string[]) {
+async function apiFetch(path: string, init: { method?: string; headers?: Record<string, string>; body?: string } | undefined, scopes: string[]) {
   const config = pispiConfig();
   const token = await accessToken(scopes);
-  const response = await fetch(`${config.baseUrl}${path}`, {
-    ...init,
-    signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "X-API-Key": config.apiKey,
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
+  const response = await transportFetch(
+    `${config.baseUrl}${path}`,
+    {
+      method: init?.method,
+      body: init?.body,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        [config.apiKeyHeader]: config.apiKey,
+        "Content-Type": "application/json",
+        ...(init?.headers || {}),
+      },
     },
-  });
+    true
+  );
   let data: any = null;
-  try { data = await response.json(); } catch { /* handled below */ }
+  try { data = JSON.parse(response.text); } catch { /* handled below */ }
   return { ok: response.ok, status: response.status, data };
 }
 
@@ -214,5 +315,5 @@ export function pispiWebhookTxIds(payload: unknown): string[] {
 }
 
 export function resetPispiTokenCacheForTests() {
-  cachedToken = null;
+  tokenCache.clear();
 }

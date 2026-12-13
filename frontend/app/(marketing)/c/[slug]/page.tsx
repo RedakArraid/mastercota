@@ -7,7 +7,6 @@ import {
   Clock3,
 } from "lucide-react";
 import ContributeForm from "@/components/contribute-form";
-import { Logo } from "@/components/logo";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { backendFetch } from "@/lib/backend";
@@ -24,15 +23,30 @@ type Props = { params: Promise<{ slug: string }> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
+  const encoded = encodeURIComponent(slug);
   try {
     const data = await backendFetch<{ cotisation: Cotisation }>(
-      `/api/cotisations/by-slug/${slug}`
+      `/api/cotisations/by-slug/${encoded}`
     );
+    const title = data.cotisation.title;
+    const description =
+      data.cotisation.description ?? `Contribuez à ${title}`;
     return {
-      title: data.cotisation.title,
-      description:
-        data.cotisation.description ??
-        `Contribuez à ${data.cotisation.title}`,
+      title,
+      description,
+      openGraph: {
+        title,
+        description,
+        type: "website",
+        url: `/c/${encoded}`,
+        images: [{ url: "/og-image.png", width: 1200, height: 630, alt: title }],
+      },
+      twitter: {
+        card: "summary_large_image",
+        title,
+        description,
+        images: ["/og-image.png"],
+      },
     };
   } catch {
     return { title: "Cotisation" };
@@ -45,7 +59,7 @@ export default async function PublicContributionPage({ params }: Props) {
 
   try {
     const data = await backendFetch<{ cotisation: Cotisation }>(
-      `/api/cotisations/by-slug/${slug}`
+      `/api/cotisations/by-slug/${encodeURIComponent(slug)}`
     );
     cot = data.cotisation;
   } catch {
@@ -101,13 +115,12 @@ export default async function PublicContributionPage({ params }: Props) {
       <div className="pointer-events-none absolute -right-24 top-40 size-72 rounded-full bg-ink/5 blur-3xl" />
 
       <div className="relative mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-10">
-        <header className="mb-8 flex items-center justify-between gap-4">
-          <Logo href="/" size="sm" />
+        <div className="mb-6 flex justify-center">
           <div className="inline-flex items-center gap-2 rounded-full border border-border/80 bg-white/75 px-3 py-1.5 text-[11px] font-semibold text-muted-foreground shadow-sm backdrop-blur">
             <ShieldCheck className="size-3.5 text-emerald-600" />
             Suivi organisé avec Mastercota
           </div>
-        </header>
+        </div>
 
         <section className="mc-panel relative overflow-hidden p-6 text-center sm:p-8 md:p-10">
           <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-[radial-gradient(ellipse_at_top,_rgb(244_184_41_/_17%),_transparent_72%)]" />
@@ -264,11 +277,6 @@ export default async function PublicContributionPage({ params }: Props) {
             </ul>
           </section>
         ) : null}
-
-        <footer className="pb-8 pt-10 text-center text-xs leading-5 text-muted-foreground">
-          Mastercota organise le suivi. Les fonds sont envoyés directement à
-          l’organisateur.
-        </footer>
       </div>
     </div>
   );

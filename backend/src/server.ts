@@ -4,11 +4,17 @@ import { pool } from './lib/db.js';
 import { validateEnvironment } from './lib/security.js';
 validateEnvironment();
 await pool.query('SELECT 1 FROM request_limits LIMIT 1');
+process.on('unhandledRejection', (reason) => console.error('[process] unhandledRejection:', reason));
+process.on('uncaughtException', (err) => console.error('[process] uncaughtException:', err));
 const maintain = () => autoCloseExpiredCotisations().catch(error => console.error('[maintenance]', error.message));
 await maintain();
 const timer = setInterval(maintain, 60_000);
 const server = serve({ fetch: app.fetch, port: Number(process.env.PORT ?? 4000) });
+let shuttingDown = false;
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   clearInterval(timer);
-  server.close(() => { void pool.end().then(() => process.exit(0)); });
+  setTimeout(() => process.exit(1), 10_000).unref();
+  server.close(() => { void pool.end().catch(() => undefined).finally(() => process.exit(0)); });
 });

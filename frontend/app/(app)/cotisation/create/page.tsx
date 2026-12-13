@@ -97,7 +97,8 @@ export default function CreateCotisationPage() {
         id: string;
         wave_pay_link?: string | null;
         wave_phone?: string | null;
-        wave_payout_mode?: "business" | "phone" | null;
+        pispi_alias?: string | null;
+        wave_payout_mode?: "business" | "phone" | "pispi" | null;
       };
     }>("/api/profile")
       .then((profile) => {
@@ -109,8 +110,12 @@ export default function CreateCotisationPage() {
               profile.user?.wave_phone) ||
               (profile.user?.wave_payout_mode === "business" &&
                 profile.user?.wave_pay_link) ||
+              (profile.user?.wave_payout_mode === "pispi" &&
+                profile.user?.pispi_alias) ||
               (!profile.user?.wave_payout_mode &&
-                (profile.user?.wave_pay_link || profile.user?.wave_phone))
+                (profile.user?.wave_pay_link ||
+                  profile.user?.wave_phone ||
+                  profile.user?.pispi_alias))
           )
         );
       })
@@ -181,6 +186,8 @@ export default function CreateCotisationPage() {
       const data = await api<{
         cotisation: Cotisation;
         payment_required?: boolean;
+        payment_action_required?: string;
+        payment_error?: string;
         authorization_url?: string;
         fee?: number;
       }>("/api/cotisations", {
@@ -198,6 +205,25 @@ export default function CreateCotisationPage() {
           `Paiement des frais : ${formatAmount(data.fee ?? quote?.fee ?? 0)}`
         );
         window.location.href = data.authorization_url;
+        return;
+      }
+
+      if (
+        data.payment_required &&
+        data.payment_action_required === "payment_identifier"
+      ) {
+        toast.message(
+          "Cotisation enregistrée. Saisissez votre identifiant de paiement pour l’activer."
+        );
+        router.push(`/cotisation/${data.cotisation.id}?pay=1`);
+        router.refresh();
+        return;
+      }
+
+      if (data.payment_error) {
+        toast.message(data.payment_error);
+        router.push(`/cotisation/${data.cotisation.id}`);
+        router.refresh();
         return;
       }
 

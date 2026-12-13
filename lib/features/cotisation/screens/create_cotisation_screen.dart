@@ -166,6 +166,10 @@ class _CreateCotisationScreenState
       } catch (_) {
         _message('Reprenez le paiement depuis la cotisation');
       }
+    } else if (result.paymentActionRequired == 'payment_identifier') {
+      _message(
+        'Cotisation enregistrée. Appuyez sur « Payer les frais » pour saisir votre identifiant de paiement.',
+      );
     }
   }
 

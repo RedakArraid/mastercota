@@ -17,6 +17,7 @@ class _PayoutSettingsScreenState extends ConsumerState<PayoutSettingsScreen> {
   final _form = GlobalKey<FormState>();
   final _phone = TextEditingController();
   final _link = TextEditingController();
+  final _pispiAlias = TextEditingController();
   String _mode = 'phone';
   bool _ready = false, _saving = false;
   String? _error;
@@ -34,10 +35,15 @@ class _PayoutSettingsScreenState extends ConsumerState<PayoutSettingsScreen> {
       setState(() {
         _mode =
             user['wave_payout_mode'] as String? ??
-            (user['wave_pay_link'] != null ? 'business' : 'phone');
+            (user['wave_pay_link'] != null
+                ? 'business'
+                : user['pispi_alias'] != null
+                ? 'pispi'
+                : 'phone');
         _phone.text =
             user['wave_phone'] as String? ?? user['phone'] as String? ?? '';
         _link.text = user['wave_pay_link'] as String? ?? '';
+        _pispiAlias.text = user['pispi_alias'] as String? ?? '';
         _ready = true;
         _error = null;
       });
@@ -50,6 +56,7 @@ class _PayoutSettingsScreenState extends ConsumerState<PayoutSettingsScreen> {
   void dispose() {
     _phone.dispose();
     _link.dispose();
+    _pispiAlias.dispose();
     super.dispose();
   }
 
@@ -63,12 +70,13 @@ class _PayoutSettingsScreenState extends ConsumerState<PayoutSettingsScreen> {
           'wave_payout_mode': _mode,
           'wave_phone': _mode == 'phone' ? _phone.text.trim() : null,
           'wave_pay_link': _mode == 'business' ? _link.text.trim() : null,
+          'pispi_alias': _mode == 'pispi' ? _pispiAlias.text.trim() : null,
         },
       );
       ref.invalidate(userProfileProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Réception Wave enregistrée')),
+          const SnackBar(content: Text('Mode de réception enregistré')),
         );
       }
     } catch (e) {
@@ -111,7 +119,7 @@ class _PayoutSettingsScreenState extends ConsumerState<PayoutSettingsScreen> {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'Mastercota ne conserve pas l’argent de la cotisation. Aujourd’hui, les contributions sont reçues via Wave : vérifiez chaque transfert avant de le confirmer dans Mastercota.',
+                  'Mastercota ne conserve pas l’argent de la cotisation. Les contributions arrivent directement chez vous (via Wave ou alias PI-SPI) : vérifiez chaque transfert avant de le confirmer dans Mastercota.',
                 ),
                 const SizedBox(height: 24),
                 SegmentedButton<String>(
@@ -121,6 +129,7 @@ class _PayoutSettingsScreenState extends ConsumerState<PayoutSettingsScreen> {
                       value: 'business',
                       label: Text('Wave Business'),
                     ),
+                    ButtonSegment(value: 'pispi', label: Text('PI-SPI')),
                   ],
                   selected: {_mode},
                   onSelectionChanged: _saving
@@ -172,6 +181,28 @@ class _PayoutSettingsScreenState extends ConsumerState<PayoutSettingsScreen> {
                       mode: LaunchMode.externalApplication,
                     ),
                     child: const Text('Comment ça marche'),
+                  ),
+                ],
+                if (_mode == 'pispi') ...[
+                  TextFormField(
+                    controller: _pispiAlias,
+                    decoration: const InputDecoration(
+                      labelText: 'Alias PI-SPI',
+                      hintText: 'Ex. alias UUID, numéro ou identifiant PI-SPI',
+                    ),
+                    validator: (s) {
+                      final trimmed = s?.trim() ?? '';
+                      if (trimmed.length < 4 ||
+                          trimmed.length > 120 ||
+                          RegExp(r'[\s<>]').hasMatch(trimmed)) {
+                        return 'Alias PI-SPI invalide (4 à 120 caractères, sans espace)';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Copiez votre alias depuis votre banque ou Mobile Money UEMOA compatible PI-SPI (Orange, MTN, Moov, Wave…). Vos contributeurs l’utiliseront pour vous payer directement.',
                   ),
                 ],
                 const SizedBox(height: 24),

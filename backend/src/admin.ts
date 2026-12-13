@@ -266,9 +266,15 @@ adminRoutes.get("/stats", async (c) => {
   });
 });
 
+function parseLimit(raw: string | undefined): number {
+  const n = Number(raw ?? 50);
+  if (!Number.isFinite(n)) return 50;
+  return Math.min(Math.max(Math.trunc(n), 1), 200);
+}
+
 adminRoutes.get("/users", async (c) => {
   const q = c.req.query("q")?.trim();
-  const limit = Math.min(Number(c.req.query("limit") || 50), 200);
+  const limit = parseLimit(c.req.query("limit"));
   const params: unknown[] = [];
   let where = "";
   if (q) {
@@ -289,13 +295,18 @@ adminRoutes.get("/users", async (c) => {
 });
 
 adminRoutes.patch("/users/:id", async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ error: "Accès admin requis" }, 403);
   const id = c.req.param("id");
   const body = await c.req.json();
   if (body.role !== "admin" && body.role !== "user") {
     return c.json({ error: "role invalide" }, 400);
   }
+  if (id === admin.id && body.role !== "admin") {
+    return c.json({ error: "Impossible de retirer votre propre rôle administrateur" }, 400);
+  }
   const { rows } = await query(
-    `UPDATE users SET role = $1 WHERE id = $2
+    `UPDATE users SET role = $1 WHERE id::text = $2
      RETURNING id, phone, name, role, created_at`,
     [body.role, id]
   );
@@ -305,7 +316,7 @@ adminRoutes.patch("/users/:id", async (c) => {
 
 adminRoutes.get("/cotisations", async (c) => {
   const status = c.req.query("status");
-  const limit = Math.min(Number(c.req.query("limit") || 50), 200);
+  const limit = parseLimit(c.req.query("limit"));
   const params: unknown[] = [];
   let where = "";
   if (status) {
@@ -326,9 +337,25 @@ adminRoutes.get("/cotisations", async (c) => {
   return c.json({ cotisations: rows });
 });
 
+adminRoutes.patch("/cotisations/:id", async (c) => {
+  const id = c.req.param("id");
+  const body = await c.req.json();
+  if (body.status !== "closed") {
+    return c.json({ error: "Statut de modération invalide" }, 400);
+  }
+  const { rows } = await query(
+    `UPDATE cotisations SET status = 'closed', close_reason = 'manual', edit_version = edit_version + 1
+     WHERE id::text = $1 AND status IN ('active', 'pending_fee')
+     RETURNING *`,
+    [id]
+  );
+  if (!rows[0]) return c.json({ error: "Cotisation introuvable ou déjà clôturée" }, 404);
+  return c.json({ cotisation: rows[0] });
+});
+
 adminRoutes.get("/contributions", async (c) => {
   const status = c.req.query("status");
-  const limit = Math.min(Number(c.req.query("limit") || 50), 200);
+  const limit = parseLimit(c.req.query("limit"));
   const params: unknown[] = [];
   let where = "";
   if (status) {
@@ -441,6 +468,17 @@ adminRoutes.get("/pages", async (c) => {
 adminRoutes.patch("/pages/:id", async (c) => {
   const id = c.req.param("id");
   const body = await c.req.json();
+  if (body.nav_placement !== undefined && !["header", "footer", "both", "none"].includes(body.nav_placement)) {
+    return c.json({ error: "nav_placement invalide" }, 400);
+  }
+  if (body.sort_order !== undefined && !Number.isInteger(body.sort_order)) {
+    return c.json({ error: "sort_order invalide" }, 400);
+  }
+  for (const [key, max] of [["title", 200], ["excerpt", 500], ["body_md", 50000], ["nav_label", 80]] as const) {
+    if (body[key] !== undefined && body[key] !== null && (typeof body[key] !== "string" || body[key].length > max)) {
+      return c.json({ error: `${key} invalide` }, 400);
+    }
+  }
   const { rows } = await query(
     `UPDATE pages SET
        title = COALESCE($1, title),
@@ -451,7 +489,7 @@ adminRoutes.patch("/pages/:id", async (c) => {
        nav_placement = COALESCE($6, nav_placement),
        sort_order = COALESCE($7, sort_order),
        updated_at = now()
-     WHERE id = $8 RETURNING *`,
+     WHERE id::text = $8 RETURNING *`,
     [
       body.title ?? null,
       body.excerpt ?? null,
@@ -474,6 +512,11 @@ adminRoutes.get("/site-config", async (c) => {
 
 adminRoutes.patch("/site-config", async (c) => {
   const body = await c.req.json();
+  for (const key of ["phone_whatsapp", "email_contact", "email_support", "social_instagram", "social_facebook", "social_twitter", "social_tiktok", "social_youtube"]) {
+    if (body[key] !== undefined && body[key] !== null && (typeof body[key] !== "string" || body[key].length > 300)) {
+      return c.json({ error: `${key} invalide` }, 400);
+    }
+  }
   const { rows } = await query(
     `UPDATE site_config SET
        phone_whatsapp = COALESCE($1, phone_whatsapp),

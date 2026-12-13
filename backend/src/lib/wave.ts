@@ -38,3 +38,9 @@ export function normalizeWavePayLink(raw: string): string | null {
     return null;
   }
 }
+
+export function normalizePispiAlias(raw: string): string | null {
+  const trimmed = String(raw || "").trim();
+  if (trimmed.length < 4 || trimmed.length > 120 || /[\s<>]/.test(trimmed)) return null;
+  return trimmed;
+}

@@ -102,6 +102,7 @@ class CotisationModel {
   final CotisationSettings settings;
   final String? wavePhone;
   final String? wavePayLink;
+  final String? pispiAlias;
   final String? wavePayoutMode;
   final String? feeReference;
   final int extensionCount;
@@ -118,7 +119,9 @@ class CotisationModel {
       ? wavePhone != null
       : wavePayoutMode == 'business'
       ? wavePayLink != null
-      : (wavePhone != null || wavePayLink != null);
+      : wavePayoutMode == 'pispi'
+      ? pispiAlias != null
+      : (wavePhone != null || wavePayLink != null || pispiAlias != null);
   bool get canExtend =>
       lifecycle?['can_extend'] as bool? ??
       ((status == 'active' || status == 'closed') &&
@@ -166,6 +169,7 @@ class CotisationModel {
     this.settings = const CotisationSettings(),
     this.wavePhone,
     this.wavePayLink,
+    this.pispiAlias,
     this.wavePayoutMode,
     this.feeReference,
     this.extensionCount = 0,
@@ -234,6 +238,7 @@ class CotisationModel {
       ownerId: json['owner_id'] as String? ?? '',
       wavePhone: json['owner_wave_phone'] as String?,
       wavePayLink: json['owner_wave_pay_link'] as String?,
+      pispiAlias: json['owner_pispi_alias'] as String?,
       wavePayoutMode: json['owner_wave_payout_mode'] as String?,
       feeReference: json['platform_fee_reference'] as String?,
       extensionCount: (json['extension_count'] as num?)?.toInt() ?? 0,
@@ -297,6 +302,7 @@ class CotisationModel {
       settings: settings ?? this.settings,
       wavePhone: wavePhone,
       wavePayLink: wavePayLink,
+      pispiAlias: pispiAlias,
       wavePayoutMode: wavePayoutMode,
       feeReference: feeReference,
       extensionCount: extensionCount,

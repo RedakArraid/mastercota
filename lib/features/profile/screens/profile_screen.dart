@@ -103,6 +103,8 @@ class ProfileScreen extends ConsumerWidget {
           final name = user['name'] as String? ?? '';
           final wave = user['wave_payout_mode'] == 'business'
               ? user['wave_pay_link']
+              : user['wave_payout_mode'] == 'pispi'
+              ? user['pispi_alias']
               : user['wave_phone'];
           return RefreshIndicator(
             onRefresh: () async {
@@ -168,6 +170,13 @@ class ProfileScreen extends ConsumerWidget {
                   onTap: () =>
                       _open(context, '${AppConstants.appBaseUrl}/p/cgu'),
                 ),
+                ListTile(
+                  title: const Text('Mentions légales'),
+                  onTap: () => _open(
+                    context,
+                    '${AppConstants.appBaseUrl}/p/mentions-legales',
+                  ),
+                ),
                 const SizedBox(height: 16),
                 const Text(
                   'La déconnexion ferme toutes les sessions de votre compte. Ne partagez jamais votre code WhatsApp.',
@@ -197,6 +206,52 @@ class ProfileScreen extends ConsumerWidget {
                       await ref.read(authNotifierProvider.notifier).signOut();
                       ref.invalidate(notificationsProvider);
                       if (context.mounted) context.go('/auth/phone');
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextButton.icon(
+                  icon: const Icon(Icons.delete_outline, color: AppColors.error),
+                  label: const Text(
+                    'Supprimer mon compte',
+                    style: TextStyle(color: AppColors.error),
+                  ),
+                  onPressed: () async {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Supprimer votre compte ?'),
+                        content: const Text(
+                          'Toutes vos cotisations et données seront définitivement supprimées. Cette action est irréversible.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: const Text('Annuler'),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.error,
+                            ),
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: const Text('Supprimer'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok != true) return;
+                    try {
+                      await ref
+                          .read(authNotifierProvider.notifier)
+                          .deleteAccount();
+                      ref.invalidate(notificationsProvider);
+                      if (context.mounted) context.go('/auth/phone');
+                    } catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(
+                          context,
+                        ).showSnackBar(SnackBar(content: Text(e.toString())));
+                      }
                     }
                   },
                 ),
