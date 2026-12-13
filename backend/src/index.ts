@@ -94,7 +94,14 @@ app.onError((error, c) => {
   return c.json({ error: "Une erreur est survenue. Réessayez." }, 500);
 });
 
-app.get("/health", c => c.json({ ok: true, service: "mastercota-backend" }));
+app.get("/health", async c => {
+  try {
+    await query("SELECT 1");
+    return c.json({ ok: true, service: "mastercota-backend", database: "ok" });
+  } catch {
+    return c.json({ ok: false, service: "mastercota-backend", database: "unavailable" }, 503);
+  }
+});
 app.get("/ready", async c => {
   const readiness = await runtimeReadiness();
   return c.json(readiness, readiness.ok ? 200 : 503);

@@ -114,7 +114,12 @@ function webhook(charge: any) {
   return app.request('/api/paystack/webhook', { method: 'POST', headers: { 'x-paystack-signature': createHmac('sha512', process.env.PAYSTACK_SECRET_KEY!).update(body).digest('hex'), 'Content-Type': 'application/json' }, body });
 }
 
-test('readiness reports degraded production dependencies without pretending they are operational', async () => {
+test('health verifies database liveness and readiness reports degraded production dependencies', async () => {
+  const health = await request('/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.body.ok, true);
+  assert.equal(health.body.database, 'ok');
+
   const dev = await runtimeReadiness();
   assert.equal(dev.ok, true);
   assert.equal(dev.checks.database.ok, true);
